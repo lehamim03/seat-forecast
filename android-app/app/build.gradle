@@ -12,6 +12,15 @@ if (hasGoogleServices) {
     apply plugin: 'com.google.gms.google-services'
 }
 
+// 출시(플레이스토어) 서명 — android-app/keystore.properties (저장소에 올리지 않음)
+//   storeFile=C:/android studtio/keys/seat-forecast-upload.jks
+//   storePassword=…   keyAlias=upload   keyPassword=…
+def keystoreProps = new Properties()
+def keystoreFile = rootProject.file('keystore.properties')
+if (keystoreFile.exists()) keystoreFile.withInputStream { keystoreProps.load(it) }
+
+def kakaoKey = providers.environmentVariable('KAKAO_NATIVE_APP_KEY').getOrElse(local.getProperty('KAKAO_NATIVE_APP_KEY', ''))
+
 android {
     namespace 'kr.ac.kookmin.seatforecast.app'
     compileSdk 35
@@ -20,19 +29,40 @@ android {
         applicationId 'kr.ac.kookmin.seatforecast'
         minSdk 24
         targetSdk 35
+        // 플레이스토어에 올릴 때마다 versionCode 를 1씩 올림 (같은 번호는 다시 못 올림)
         versionCode 1
-        versionName '0.1'
+        versionName '1.0.0'
         buildConfigField 'boolean', 'USE_FIREBASE_EMULATOR', String.valueOf(!hasGoogleServices)
         // 예측 서버 주소 — 기본은 AWS Lightsail 고정 IP (LTE 휴대폰에서도 접속).
         // 환경 변수 또는 local.properties 의 SERVER_BASE_URL 이 우선 (에뮬레이터 → 내 컴퓨터: http://10.0.2.2:8000/)
         buildConfigField 'String', 'SERVER_BASE_URL', '"' + providers.environmentVariable('SERVER_BASE_URL')
                 .getOrElse(local.getProperty('SERVER_BASE_URL', 'http://52.65.2.202:8000/')) + '"'
         // C 지도: 카카오 네이티브 앱 키 (환경 변수 또는 local.properties, 저장소에 올리지 않음)
-        resValue 'string', 'map_native_key', providers.environmentVariable('KAKAO_NATIVE_APP_KEY')
-                .getOrElse(local.getProperty('KAKAO_NATIVE_APP_KEY', ''))
+        resValue 'string', 'map_native_key', kakaoKey
         // C 지도: 경로 선을 도로 모양으로 (TMAP 경유지 길찾기) — 없으면 정류장 직선 (저장소에 올리지 않음)
         resValue 'string', 'map_tmap_key', providers.environmentVariable('TMAP_APP_KEY')
                 .getOrElse(local.getProperty('TMAP_APP_KEY', ''))
+    }
+
+    signingConfigs {
+        release {
+            if (keystoreFile.exists()) {
+                storeFile file(keystoreProps.getProperty('storeFile'))
+                storePassword keystoreProps.getProperty('storePassword')
+                keyAlias keystoreProps.getProperty('keyAlias')
+                keyPassword keystoreProps.getProperty('keyPassword')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            // 출시 빌드는 항상 실제 Firebase (에뮬레이터 10.0.2.2 로 가지 않음)
+            buildConfigField 'boolean', 'USE_FIREBASE_EMULATOR', 'false'
+            signingConfig keystoreFile.exists() ? signingConfigs.release : null
+            // 코드 줄이기(R8)는 Gson · Retrofit · 카카오맵 SDK 보존 규칙을 확인한 뒤 켬 — 첫 출시는 끔
+            minifyEnabled false
+        }
     }
 
     buildFeatures {
@@ -42,6 +72,21 @@ android {
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+// 출시 빌드(bundleRelease · assembleRelease)는 필요한 파일이 모두 있을 때만 — 빠지면 무엇이 없는지 알려 주고 멈춤
+gradle.taskGraph.whenReady { graph ->
+    def release = graph.allTasks.any { t ->
+        t.project == project && (t.name == 'bundleRelease' || t.name == 'assembleRelease')
+    }
+    if (!release) return
+    def missing = []
+    if (!hasGoogleServices) missing << 'app/google-services.json (Firebase 콘솔 → 프로젝트 설정 → Android 앱 kr.ac.kookmin.seatforecast)'
+    if (!keystoreFile.exists()) missing << 'keystore.properties (업로드 키 — android-app/README.md 출시 빌드)'
+    if (kakaoKey.isEmpty()) missing << 'KAKAO_NATIVE_APP_KEY (local.properties)'
+    if (!missing.isEmpty()) {
+        throw new GradleException('출시 빌드에 필요한 것이 없습니다:\n  - ' + missing.join('\n  - '))
     }
 }
 

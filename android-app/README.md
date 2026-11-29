@@ -63,6 +63,31 @@ adb install -r app/build/outputs/apk/debug/app-debug.apk   # USB 연결 휴대�
 
 팀원 휴대폰에는 APK 파일을 보내 설치합니다 (설정에서 '출처를 알 수 없는 앱 설치' 허용).
 
+## 출시 빌드 (플레이스토어 AAB)
+
+```bash
+./gradlew :app:bundleRelease
+# AAB: app/build/outputs/bundle/release/app-release.aab  → 플레이 콘솔에 업로드
+```
+
+출시 빌드는 아래가 모두 있어야 만들어지고, 빠지면 무엇이 없는지 알려 주고 멈춥니다. 셋 다 저장소에 올리지 않습니다.
+
+| 필요한 것 | 어디서 |
+|---|---|
+| `app/google-services.json` | Firebase 콘솔 → 프로젝트 추가 → Android 앱 `kr.ac.kookmin.seatforecast` 등록 → 다운로드. Authentication 에서 **이메일/비밀번호** 사용 설정, Firestore 데이터베이스 만들기, `android-account/firebase/firestore.rules` 를 규칙에 붙여넣기 |
+| `keystore.properties` | 업로드 키 (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`). 키 파일은 `C:/android studtio/keys/seat-forecast-upload.jks` |
+| `KAKAO_NATIVE_APP_KEY` | `local.properties` (디버그와 같음) |
+
+- 출시 빌드는 항상 실제 Firebase 를 씁니다 (`google-services.json` 이 없을 때 쓰는 에뮬레이터 `10.0.2.2` 로 가지 않음).
+- **업로드 키와 `keystore.properties` 는 따로 백업**해 두세요. 잃어버리면 플레이 콘솔에서 업로드 키 재설정을 요청해야 합니다.
+- 카카오 지도 키 해시를 두 개 더 등록해야 플레이스토어로 받은 앱에서 지도가 뜹니다.
+  - 업로드 키: `ODM0pzMmZNNYjdaOkEUckf38rm0=` (SHA-1 `38:33:34:A7:33:26:64:D3:58:8D:D6:8E:90:45:1C:91:FD:FC:AE:6D`)
+  - 앱 서명 키 (Google 이 다시 서명): 플레이 콘솔 → 앱 무결성 → 앱 서명 키 인증서의 SHA-1 을 base64 로 바꿔 등록
+    (`python -c "import base64;print(base64.b64encode(bytes.fromhex('SHA1에서:뺀값')).decode())"`)
+- 올릴 때마다 `app/build.gradle` 의 `versionCode` 를 1씩 올립니다.
+- 코드 줄이기(R8)는 꺼 두었습니다 — Gson · Retrofit · 카카오맵 보존 규칙을 확인한 뒤 켭니다.
+- Firebase 프로젝트를 만든 뒤 서버도 로그인 사용자만 받게: `deploy/seat-forecast.service` 의 `FIREBASE_PROJECT_ID` 를 그 프로젝트 ID 로.
+
 ## 현장 시험 체크리스트 (실제 휴대폰)
 
 전날 휴대폰 브라우저로 `http://52.65.2.202:8000/health` → `{"status":"ok", …}` 인지 확인.
