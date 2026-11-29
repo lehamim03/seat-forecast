@@ -163,7 +163,7 @@ final class RoadSnap {
             for (int start = 0; start < line.size() - 1; ) {
                 int end = Math.min(start + MATCH_CHUNK - 1, line.size() - 1);
                 List<RouteData.Pt> src = line.subList(start, end + 1);
-                List<RouteData.Pt> got = matched(postForm(MATCH_URL, matchForm(src)));
+                List<RouteData.Pt> got = matched(postForm(MATCH_URL, matchForm(src)), src);
                 append(out, matchPlausible(src, got) ? got : src);
                 start = end;
             }
@@ -235,16 +235,55 @@ final class RoadSnap {
         return sb.toString();
     }
 
-    /** matchToRoads 응답 → 도로 위 선 (matchedPoints 의 matchedLocation 차례로, 같은 점은 한 번) */
-    static List<RouteData.Pt> matched(JSONObject response) throws JSONException {
+    /**
+     * 버스가 다니지 않는 도로 (TMAP roadCategory) — 9 이면도로, 11 · 12 단지 안 길.
+     * 평창동 주민센터 앞에서 1711 선이 큰길 옆 이면도로 · 단지 길로 붙어 옆길로 샜다 돌아오던 것.
+     */
+    static boolean minorRoad(int category) {
+        return category == 9 || category == 11 || category == 12;
+    }
+
+    /**
+     * matchToRoads 응답 → 도로 위 선 (matchedLocation 차례로, 같은 점은 한 번).
+     * 이면도로 · 단지 길로 붙은 부분은 버리고 그 사이는 원래 노선 선 점(src)으로 — 앞뒤 큰길 기준점(sourceIndex) 사이.
+     */
+    static List<RouteData.Pt> matched(JSONObject response, List<RouteData.Pt> src) throws JSONException {
         JSONArray pts = response.getJSONObject("resultData").getJSONArray("matchedPoints");
+        int n = pts.length();
+        RouteData.Pt[] at = new RouteData.Pt[n];
+        int[] cat = new int[n], idx = new int[n];
+        for (int i = 0; i < n; i++) {
+            JSONObject x = pts.getJSONObject(i), loc = x.getJSONObject("matchedLocation");
+            at[i] = new RouteData.Pt(loc.getDouble("longitude"), loc.getDouble("latitude"));
+            cat[i] = x.optInt("roadCategory", 0);
+            idx[i] = x.has("sourceIndex") ? x.getInt("sourceIndex") : -1;
+        }
         List<RouteData.Pt> out = new ArrayList<>();
-        for (int i = 0; i < pts.length(); i++) {
-            JSONObject at = pts.getJSONObject(i).getJSONObject("matchedLocation");
-            RouteData.Pt p = new RouteData.Pt(at.getDouble("longitude"), at.getDouble("latitude"));
-            if (out.isEmpty() || !out.get(out.size() - 1).equals(p)) out.add(p);
+        int lastGood = -1;   // 마지막으로 큰길에 붙은 원래 점 번호
+        for (int i = 0; i < n; ) {
+            if (!minorRoad(cat[i])) {
+                if (idx[i] >= 0) lastGood = idx[i];
+                addPoint(out, at[i++]);
+                continue;
+            }
+            int j = i;
+            while (j < n && minorRoad(cat[j])) j++;
+            int next = src.size();   // 그 뒤 처음으로 큰길에 붙은 원래 점 번호
+            for (int k = j; k < n; k++) {
+                if (idx[k] >= 0 && !minorRoad(cat[k])) {
+                    next = idx[k];
+                    break;
+                }
+            }
+            for (int k = lastGood + 1; k < next && k < src.size(); k++) addPoint(out, src.get(k));
+            lastGood = Math.max(lastGood, next - 1);
+            i = j;
         }
         return out;
+    }
+
+    private static void addPoint(List<RouteData.Pt> out, RouteData.Pt p) {
+        if (out.isEmpty() || !out.get(out.size() - 1).equals(p)) out.add(p);
     }
 
     /** 매칭 선이 원래 선과 길이가 비슷할 때만 (다른 도로로 붙어 돌아가면 원래 선) */
@@ -354,7 +393,7 @@ final class RoadSnap {
     }
 
     static String cacheKey(List<RouteData.Pt> stops) {
-        StringBuilder sb = new StringBuilder("v2");   // v2: 옆으로 벗어난 구간도 직선 (예전 저장분은 다시 계산)
+        StringBuilder sb = new StringBuilder("v3");   // v3: 도로 매칭에서 이면도로 · 단지 길 뺌   // v2: 옆으로 벗어난 구간도 직선 (예전 저장분은 다시 계산)
         for (RouteData.Pt p : stops) sb.append(String.format(Locale.US, "|%.5f,%.5f", p.lon(), p.lat()));
         try {
             byte[] hash = MessageDigest.getInstance("SHA-1").digest(sb.toString().getBytes(StandardCharsets.UTF_8));

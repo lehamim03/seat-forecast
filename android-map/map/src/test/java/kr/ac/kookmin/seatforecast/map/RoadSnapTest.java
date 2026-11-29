@@ -91,12 +91,28 @@ public class RoadSnapTest {
                 + "{\"matchedLocation\":{\"latitude\":37.5984,\"longitude\":126.96167}},"
                 + "{\"matchedLocation\":{\"latitude\":37.5984,\"longitude\":126.96167}},"
                 + "{\"matchedLocation\":{\"latitude\":37.59832,\"longitude\":126.9618},\"sourceIndex\":1}]}}");
-        List<RouteData.Pt> got = RoadSnap.matched(res);
+        List<RouteData.Pt> got = RoadSnap.matched(res, src);
         assertEquals(Arrays.asList(pt(126.96204, 37.59818), pt(126.96167, 37.5984), pt(126.9618, 37.59832)), got);
         assertTrue(RoadSnap.matchPlausible(src, got));
         // 다른 길로 붙어 1km 넘게 돌아간 매칭은 버림
         List<RouteData.Pt> far = Arrays.asList(src.get(0), pt(126.975, 37.598), src.get(1));
         assertFalse(RoadSnap.matchPlausible(src, far));
+    }
+
+    /** 평창동 주민센터: 매칭이 이면도로(9) · 단지 길(12)로 샌 부분은 원래 노선 점으로 */
+    @Test
+    public void roadMatchingSkipsBackStreets() throws Exception {
+        List<RouteData.Pt> src = Arrays.asList(pt(126.968, 37.6059), pt(126.9700, 37.6065), pt(126.9715, 37.6069),
+                pt(126.9729, 37.6082));
+        JSONObject res = new JSONObject("{\"resultData\":{\"matchedPoints\":["
+                + "{\"matchedLocation\":{\"latitude\":37.6060,\"longitude\":126.9680},\"sourceIndex\":0,\"roadCategory\":6},"
+                + "{\"matchedLocation\":{\"latitude\":37.6063,\"longitude\":126.9693},\"roadCategory\":12},"
+                + "{\"matchedLocation\":{\"latitude\":37.6065,\"longitude\":126.9701},\"sourceIndex\":1,\"roadCategory\":12},"
+                + "{\"matchedLocation\":{\"latitude\":37.6069,\"longitude\":126.9715},\"sourceIndex\":2,\"roadCategory\":9},"
+                + "{\"matchedLocation\":{\"latitude\":37.6075,\"longitude\":126.9722},\"roadCategory\":6},"
+                + "{\"matchedLocation\":{\"latitude\":37.6082,\"longitude\":126.9729},\"sourceIndex\":3,\"roadCategory\":6}]}}");
+        assertEquals(Arrays.asList(pt(126.968, 37.606), src.get(1), src.get(2), pt(126.9722, 37.6075), pt(126.9729, 37.6082)),
+                RoadSnap.matched(res, src));
     }
 
     @Test
