@@ -412,21 +412,73 @@ def lane_lines(map_obj):
     return lines
 
 
+ROUTE_LINE_CACHE = "route_line_cache.json"   # 경기 버스 노선 실제 선 {route_id: {date, line}}
+_route_line = {}
+
+
+def route_line(route_id):
+    """노선이 실제로 다니는 길 [[경도, 위도], …] (경기도 버스노선 API getBusRouteLineListv2, 하루 한 번 조회). 실패하면 []"""
+    import transit
+    today = now_kst().date().isoformat()
+    with _lane_lock:
+        if not _route_line and os.path.exists(ROUTE_LINE_CACHE):
+            try:
+                with open(ROUTE_LINE_CACHE, encoding="utf-8") as f:
+                    _route_line.update(json.load(f))
+            except Exception:
+                pass
+        hit = _route_line.get(route_id)
+        if hit and hit.get("date") == today:
+            return hit["line"]
+    try:
+        import requests
+        res = requests.get("https://apis.data.go.kr/6410000/busrouteservice/v2/getBusRouteLineListv2", timeout=10,
+                           params={"serviceKey": transit.SERVICE_KEY, "routeId": route_id, "format": "json"})
+        items = res.json()["response"]["msgBody"]["busRouteLineList"]
+        line = [[float(x["x"]), float(x["y"])] for x in sorted(items, key=lambda x: int(x["lineSeq"]))]
+    except Exception:
+        log.exception("버스 노선 선 조회 실패 — %s", route_id)
+        return hit["line"] if hit else []   # 지난 결과라도
+    with _lane_lock:
+        _route_line[route_id] = {"date": today, "line": line}
+        try:
+            with open(ROUTE_LINE_CACHE, "w", encoding="utf-8") as f:
+                json.dump(_route_line, f)
+        except OSError:
+            pass
+    return line
+
+
+def cut_line(line, start, end):
+    """노선 선에서 start 에 가장 가까운 점부터, 그 뒤로 end 에 가장 가까운 점까지 (회차 노선이라 뒤쪽에서만 찾음)"""
+    if len(line) < 2:
+        return []
+    near = lambda p, q: (p[0] - q[0]) ** 2 * 0.63 + (p[1] - q[1]) ** 2   # 위도 37° 경도 축소
+    i = min(range(len(line)), key=lambda k: near(line[k], start))
+    if i >= len(line) - 1:
+        return []
+    j = min(range(i + 1, len(line)), key=lambda k: near(line[k], end))
+    # 정류장에서 선까지 너무 멀면 (약 300m) 다른 노선 모양으로 보고 쓰지 않음
+    if near(line[i], start) > 0.003 ** 2 or near(line[j], end) > 0.003 ** 2:
+        return []
+    return line[i:j + 1]
+
+
 def measured_shape(o, legs):
     """실측 추천 선택지의 지도 선: 탈 정류장 → 서울 하차 (노선 정류장 좌표) + 하차 → 국민대 (ODsay loadLane).
-    [[경도, 위도], …] — 노선 정보가 없으면 []"""
+    ([[경도, 위도], …], exact) — 노선 정보가 없으면 ([], False)"""
     import transit
     cfg = config.ROUTES.get(o["route"])
     if not cfg:
-        return []
+        return [], False
     try:
         st = transit.route_stations(cfg["route_id"])
     except Exception:
         log.exception("노선 정류장 조회 실패 — %s 선 없음", o["route"])
-        return []
+        return [], False
     seqs = sorted(st)
     if not seqs:
-        return []
+        return [], False
     lat, lng = o["stop"].get("lat"), o["stop"].get("lng")
     board = min(seqs, key=lambda q: _km(st[q]["y"], st[q]["x"], lat, lng)) if lat else seqs[0]
     rc = (o.get("route_choices") or [{}])[0]
@@ -436,14 +488,18 @@ def measured_shape(o, legs):
         or next((q for q in seqs if q > board and st[q]["name"] == o.get("alight_stop")), None) \
         or leg.get("seq")
     if not end or end <= board:
-        return []
-    line = [[st[q]["x"], st[q]["y"]] for q in seqs if board <= q <= end]
+        return [], False
+    stops = [[st[q]["x"], st[q]["y"]] for q in seqs if board <= q <= end]
+    real = cut_line(route_line(cfg["route_id"]), stops[0], stops[-1])
+    line = [list(p) for p in (real or stops)]
     choices = leg.get("choices", [])
     ch = next((c for c in choices if c.get("from") == alight and c.get("transfer") == rc.get("summary")), None) \
         or next((c for c in choices if c.get("transfer") == rc.get("summary")), None)
-    for ln in lane_lines(ch.get("map_obj") if ch else None):
+    lanes = lane_lines(ch.get("map_obj") if ch else None)
+    for ln in lanes:
         line += [list(pt) for pt in ln]
-    return line
+    # exact = 버스 구간이 실제 노선 선이고 서울 구간도 ODsay 실제 선 → 앱이 TMAP(승용차 길)으로 다시 그리지 않음
+    return line, bool(real) and (bool(lanes) or not ch)
 
 
 def merged_shapes(ranking, conv, odsay_shapes):
@@ -460,12 +516,12 @@ def merged_shapes(ranking, conv, odsay_shapes):
     out = []
     for i, o in enumerate(top):
         if any(o is c for c in conv):
-            shape, map_obj = measured_shape(o, legs), None
+            (shape, exact), map_obj = measured_shape(o, legs), None
         else:
             x = by_summary.get(o["summary"]) or {}
-            shape, map_obj = x.get("shape") or [], x.get("map_obj")
+            shape, map_obj, exact = x.get("shape") or [], x.get("map_obj"), False   # 실제 선은 trip_geojson 에서
         tags = (["추천", "최단시간"] if i == 0 else []) + (["최소환승"] if o is fewest else [])
-        out.append({"route": o["route"], "main": i == 0, "map_obj": map_obj, "shape": shape, "tags": tags,
+        out.append({"route": o["route"], "main": i == 0, "map_obj": map_obj, "shape": shape, "tags": tags, "exact": exact,
                     "minutes": o["total_min"], "transfers": o["transfers"], "summary": o["summary"]})
     return out
 
@@ -686,9 +742,15 @@ def trip_geojson(r):
         seen.add(s["name"])
         fs.append(feat("stop", "Point", [s["lng"], s["lat"]], name=s["name"], mobile_no=s.get("mobile_no", ""), stop_id=s["id"]))
     for s in r["_shapes"]:
-        if len(s["shape"]) >= 2:
-            fs.append(feat("transfer", "LineString", [list(p) for p in s["shape"]], route=s["route"], main=s["main"],
-                           tags=" · ".join(s["tags"]), minutes=s["minutes"], transfers=s["transfers"], summary=s["summary"]))
+        shape, exact = s["shape"], bool(s.get("exact"))
+        if not exact and s.get("map_obj"):   # ODsay 경로: 정류장 좌표 대신 loadLane 실제 선 (저장해 두고 다시 부르지 않음)
+            lanes = lane_lines(s["map_obj"])
+            if lanes:
+                shape, exact = [pt for ln in lanes for pt in ln], True
+        if len(shape) >= 2:
+            fs.append(feat("transfer", "LineString", [list(p) for p in shape], route=s["route"], main=s["main"],
+                           tags=" · ".join(s["tags"]), minutes=s["minutes"], transfers=s["transfers"], summary=s["summary"],
+                           exact=exact))   # true = 실제 노선 선 (앱이 도로 모양으로 다시 그리지 않음)
     for i in r["incidents"]:
         p = i.get("_point")
         if p:

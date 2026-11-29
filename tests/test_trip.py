@@ -42,7 +42,10 @@ class TripTest(unittest.TestCase):
     def setUpClass(cls):
         cls.patches = [mock.patch.object(trip, "odsay_paths", lambda *a: PATHS),
                        mock.patch.object(anywhere, "get", fake_get),
-                       mock.patch.object(incidents, "fetch_events", lambda: [])]
+                       mock.patch.object(incidents, "fetch_events", lambda: []),
+                       # 실제 선 조회(ODsay loadLane · 경기 노선 선)는 시험에서 부르지 않음 — 정류장 좌표로
+                       mock.patch.object(server, "lane_lines", lambda m: []),
+                       mock.patch.object(server, "route_line", lambda rid: [])]
         for p in cls.patches:
             p.start()
         cls.client = TestClient(server.app)
@@ -99,6 +102,15 @@ class TripTest(unittest.TestCase):
         self.assertEqual(200, code)
         kinds = {f["properties"]["kind"] for f in geo["features"]}
         self.assertTrue({"me", "destination", "stop", "transfer"} <= kinds)
+        # loadLane 이 안 되면 정류장 좌표 선 → exact false (앱이 도로 모양으로 다시 그림)
+        self.assertFalse(any(f["properties"]["exact"] for f in geo["features"] if f["properties"]["kind"] == "transfer"))
+        line = [[127.12, 37.38], [127.0, 37.5], [126.99, 37.61]]
+        with mock.patch.object(server, "lane_lines", lambda m: [line[:2], line[1:]] if m else []):
+            server._cache.clear()
+            _, geo = self.get(f"/api/v1/map?{FROM}")
+        exact = [f for f in geo["features"] if f["properties"]["kind"] == "transfer" and f["properties"]["exact"]]
+        self.assertTrue(exact)                                          # ODsay 실제 선 (mapObj → loadLane)
+        self.assertEqual(line[0], exact[0]["geometry"]["coordinates"][0])
         code, rc = self.get(f"/api/v1/route-choices?{FROM}")
         self.assertEqual(200, code)
         self.assertTrue(rc["routes"] and rc["routes"][0]["choices"])
@@ -163,7 +175,7 @@ class TripTest(unittest.TestCase):
                                                 "alight_stop": "서울시청", "summary": "도보 6분 → 버스 1711(서울신문사→국민대앞)"}]}]}
         with mock.patch.object(server, "near_home", lambda *a: ("203000063", 0.2)), \
                 mock.patch.object(server, "live_result", lambda *a: home), \
-                mock.patch.object(server, "measured_shape", lambda o, legs: []), \
+                mock.patch.object(server, "measured_shape", lambda o, legs: ([], False)), \
                 mock.patch.object(server, "stop_coords", lambda: {"203000063": (37.3850, 127.1233)}):   # 출발지 바로 옆
             code, body = self.get(f"/api/v1/recommendations?{FROM}")
         self.assertEqual(200, code, body)
@@ -192,13 +204,15 @@ class TripTest(unittest.TestCase):
         legs = {"8800": {"seq": 4, "choices": [{"from": "서울시청", "transfer": "도보 6분 → 버스 1711(서울신문사→국민대앞)",
                                                 "map_obj": "MAPOBJ"}]}}
         lanes = {"MAPOBJ": [[[126.98, 37.57], [126.995, 37.611]]]}
+        # 실제 노선 선: 앞 정류장 → 삼성1차 → 고속도로 굽은 길 → 서울시청 → 회차 (정류장 좌표에 없는 굽은 점 127.09,37.45 포함)
+        real = [[127.20, 37.30], [127.1233, 37.3850], [127.09, 37.45], [126.978, 37.566], [126.97, 37.57]]
         import transit
         with mock.patch.object(server, "near_home", lambda *a: ("203000063", 0.2)), \
                 mock.patch.object(server, "live_result", lambda *a: home), \
                 mock.patch.object(server, "stop_coords", lambda: {"203000063": (37.3850, 127.1233)}), \
                 mock.patch.object(transit, "route_stations", lambda rid: stations), \
                 mock.patch.object(transit, "get_legs", lambda now=None, fetch=True: legs), \
-                mock.patch.object(server, "lane_lines", lambda m: lanes.get(m, [])):
+                mock.patch.object(server, "lane_lines", lambda m: lanes.get(m, [])),                 mock.patch.object(server, "route_line", lambda rid: real):
             server._cache.clear()
             _, rec = self.get(f"/api/v1/recommendations?{FROM}")
             code, geo = self.get(f"/api/v1/map?{FROM}")
@@ -216,6 +230,9 @@ class TripTest(unittest.TestCase):
         self.assertIn([126.978, 37.566], coords)                      # 서울시청에서 내림 (회차 제외)
         self.assertNotIn([126.97, 37.57], coords)
         self.assertEqual([126.995, 37.611], coords[-1])               # 하차 → 국민대 (loadLane)
+        self.assertIn([127.09, 37.45], coords)                        # 정류장 좌표가 아니라 실제 노선 선
+        self.assertNotIn([127.05, 37.50], coords)                     # 정류장 '중간' 좌표는 안 씀
+        self.assertTrue(shape["properties"]["exact"])
         self.assertEqual("8800", rc["routes"][0]["route"])
 
     def test_night_bus_leg_replaced(self):

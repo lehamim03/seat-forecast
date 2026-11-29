@@ -29,4 +29,5 @@ feedback/
 gg_stations.json
 trip_odsay_cache.json
 lane_cache.json
+route_line_cache.json
 deploy/seat-forecast.tar.gz
