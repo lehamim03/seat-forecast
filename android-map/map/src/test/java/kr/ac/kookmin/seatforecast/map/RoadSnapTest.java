@@ -68,6 +68,29 @@ public class RoadSnapTest {
         assertEquals(Arrays.asList(a, b), out);
     }
 
+    /** 고속도로 경유점 반포IC → 한남IC: TMAP 이 IC 로 나가 신논현역으로 돌아옴 (길이 1.4배, 옆으로 약 0.9km) → 직선 */
+    @Test
+    public void replacesSidewaysDetourOffHighway() {
+        RouteData.Pt banpo = pt(127.01887, 37.50285), hannam = pt(127.01758, 37.52248);
+        List<RouteData.Pt> detour = Arrays.asList(banpo, pt(127.0215, 37.5040), pt(127.0260, 37.5080),
+                pt(127.0230, 37.5190), hannam);
+        assertTrue(RoadSnap.length(detour) < RoadSnap.km(banpo, hannam) * RoadSnap.MAX_RATIO);   // 길이로는 통과
+        assertEquals(Arrays.asList(banpo, hannam), RoadSnap.merge(Arrays.asList(banpo, hannam), List.of(detour)));
+        // 고속도로를 따라 살짝 휜 선은 그대로
+        List<RouteData.Pt> highway = Arrays.asList(banpo, pt(127.0195, 37.5120), hannam);
+        assertEquals(3, RoadSnap.merge(Arrays.asList(banpo, hannam), List.of(highway)).size());
+    }
+
+    /** 서버가 실제 노선 선을 준 선(exact)은 TMAP(승용차 길)으로 다시 그리지 않음 */
+    @Test
+    public void exactServerLinesAreNotSnapped() throws Exception {
+        List<RouteData.Pt> pts = Arrays.asList(pt(127.0, 37.0), pt(127.01, 37.0));
+        RouteData.Feature exact = new RouteData.Feature("transfer", new JSONObject().put("exact", true), pts);
+        RouteData.Feature stops = new RouteData.Feature("transfer", new JSONObject().put("exact", false), pts);
+        RouteData.Feature old = new RouteData.Feature("transfer", new JSONObject(), pts);   // 예전 서버 (exact 없음)
+        assertEquals(Arrays.asList(stops, old), RoadSnap.needsSnap(Arrays.asList(exact, stops, old)));
+    }
+
     @Test
     public void mixedSegmentsAlwaysPassThroughStops() {
         RouteData.Pt a = pt(127.000, 37.000), b = pt(127.010, 37.000), c = pt(127.013, 37.000);
