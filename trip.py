@@ -54,6 +54,14 @@ def _key(sx, sy, ex, ey):
     return f"{sx:.3f},{sy:.3f}->{ex:.3f},{ey:.3f}"
 
 
+_quota_out_day = None
+
+
+def _kst_day():
+    """ODsay 하루 한도는 한국 시간 자정에 다시 채워짐 (서버는 시드니라 시계가 다름)"""
+    return (datetime.utcnow() + timedelta(hours=9)).date()
+
+
 def odsay_paths(sx, sy, ex, ey):
     """출발 (경도 sx, 위도 sy) → 도착. ODsay searchPubTransPathT 원본 경로 목록 (며칠 저장)"""
     key = _key(sx, sy, ex, ey)
@@ -64,6 +72,11 @@ def odsay_paths(sx, sy, ex, ey):
     hit = cache.get(key)
     if hit and time.time() - hit["at"] < ODSAY_DAYS * 86400:
         return hit["paths"]
+    global _quota_out_day
+    if _quota_out_day == _kst_day():   # 오늘 한도를 이미 다 씀 — 자정(한국 시간)까지 다시 부르지 않음
+        if hit:
+            return hit["paths"]
+        raise RouteUnavailable("Daily quota exceeded")
     try:
         data = requests.get("https://api.odsay.com/v1/api/searchPubTransPathT", timeout=15, params={
             "SX": round(sx, 3), "SY": round(sy, 3), "EX": round(ex, 3), "EY": round(ey, 3),
@@ -73,10 +86,12 @@ def odsay_paths(sx, sy, ex, ey):
             return hit["paths"]
         raise RouteUnavailable(f"경로 조회 실패: {e}")
     if "error" in data:
-        if hit:
-            return hit["paths"]
         err = data["error"]
         err = err[0] if isinstance(err, list) else err
+        if str(err.get("code")) == "429" or "quota" in str(err).lower():
+            _quota_out_day = _kst_day()
+        if hit:
+            return hit["paths"]
         raise RouteUnavailable(str(err.get("message") or err.get("msg") or err)[:150])
     paths = data.get("result", {}).get("path") or []
     cache[key] = {"at": time.time(), "paths": paths}

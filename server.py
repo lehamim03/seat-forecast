@@ -238,8 +238,8 @@ def _memo_transit():
         while True:
             time.sleep(LEGS_REFRESH_SEC)
             for key, (now, _) in list(_legs.items()):
-                route, _, _, fetch = key[1:]
                 try:
+                    route, _, fetch = key[1:]          # key = ("alight", route, peak, fetch)
                     with contextlib.redirect_stdout(io.StringIO()):
                         _legs[key] = (now, orig_alight(route, now, fetch is True))
                 except Exception:
