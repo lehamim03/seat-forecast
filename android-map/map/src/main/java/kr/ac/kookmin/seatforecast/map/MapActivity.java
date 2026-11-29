@@ -520,7 +520,8 @@ public final class MapActivity extends Activity {
 
     private void setSheetCollapsed(boolean collapsed, boolean animate) {
         sheetCollapsed = collapsed;
-        if (animate) android.transition.TransitionManager.beginDelayedTransition(findViewById(R.id.map_root));
+        // 애니메이션 없이 한 번에 — TransitionManager 로 크기를 조금씩 바꾸면 카카오 지도(GL SurfaceView)가
+        // 수십 번 다시 만들어지다 멈추고 늘어난 부분이 검게 남음 (SM-S908N 에서 확인)
         findViewById(R.id.map_sheet_body).setVisibility(collapsed ? View.GONE : View.VISIBLE);
         findViewById(R.id.map_sheet_toggle).setRotation(collapsed ? 180f : 0f);
         findViewById(R.id.map_sheet_header).setContentDescription(
