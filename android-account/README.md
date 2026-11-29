@@ -44,6 +44,21 @@
 - 실제 Firebase 프로젝트: 팀 프로젝트가 생기면 `google-services.json` 을 `demo/`(팀 앱이면 app 모듈)에 넣으면 에뮬레이터 대신 실제 Firebase 를 씁니다.
   서버는 `FIREBASE_PROJECT_ID=<프로젝트 ID>` 로 켭니다 (에뮬레이터로 시험할 때는 `demo-seat-forecast` 와 `FIREBASE_AUTH_EMULATOR_HOST=127.0.0.1:9099`). 보안 규칙은 `firebase/firestore.rules` 를 콘솔에 게시.
 
+### 14주차 — 피드백 저장 확인 · 탑승 피드백 수집
+
+- **빌드 오류 고침**: 11/26 커밋이 쓰는 `feedback/GuestFeedbackSender.java` 가 저장소에 빠져 있어 D 모듈 · 팀 앱(`android-app`)이 빌드되지 않던 것을,
+  그 커밋 설명과 `GuestFeedbackTest` 대로 다시 만듦 — Authorization · uid 없이 POST, 결과 `SENT`(2xx) · `UNAUTHORIZED`(401) · `REJECTED`(400 · 403 · 404 · 409 · 413 · 422) · `FAILED`(그 밖 · 연결 실패).
+- **앱 예측과 실제** (마이페이지 > 탑승 피드백 기록 맨 위): 앱이 보여 준 확률 구간(70% 이상 · 40~69% · 40% 미만, B · A 색 단계와 같음)마다
+  몇 번 중 몇 번 탔는지, 평균 예측 · 실제 탄 비율 (`feedback/FeedbackAccuracy`). 확률이 없는 기록(입석 · 좌석 정보 없음)과
+  메모에 `연동 점검` 이 든 시험 기록은 현장 시험 채점(`field_test.py`)과 같이 뺍니다.
+- **실제 서버 저장 확인(11/30)**: 팀 서버(`http://52.65.2.202:8000/`)에 시연 앱 '로그인 없이 둘러보기'로 '탔어요' → 서버가 받음(기록 화면에 `전송 대기` 없음).
+  채점을 흐리지 않게 메모에 `연동 점검 14주차 D 저장 확인 (이창록)` 을 넣음. 서버 안의 `feedback.jsonl` 은 SSH 키가 없어 직접 열어 보지 않았습니다.
+- 시연 앱도 B 와 같이 서버 주소를 환경 변수 · `local.properties` 의 `SERVER_BASE_URL` 로 바꿀 수 있음 (없으면 `http://10.0.2.2:8000/`).
+  ```bash
+  SERVER_BASE_URL=http://52.65.2.202:8000/ ./gradlew :demo:installDebug     # PowerShell: $env:SERVER_BASE_URL="http://52.65.2.202:8000/"
+  ```
+- 실제 Firebase 프로젝트는 아직 없어 로그인 · Firestore 는 로컬 에뮬레이터로 확인 (팀 프로젝트가 생기면 `google-services.json` 만 넣으면 됨).
+
 ## 데이터 형식 (docs/api.md ⑦ 그대로)
 
 - **Firestore `users/{uid}`** — `docs/examples/settings.json` 의 필드 그대로 (`home_stop_id`, `candidate_stop_ids`, `my_route`,
@@ -119,5 +134,7 @@ cd android-account
 | `UserSettingsTest` (8) | `settings.json` 읽기 · 같은 필드 이름으로 쓰기, 잘못된 설정 거부 |
 | `FeedbackRecordTest` (2) | 이번 달 기록 수 · 탑승 성공 수, 오늘 같은 노선 기록이 있는지 |
 | `FeedbackApiTest` (4) | `POST /api/v1/feedback` 경로 · Bearer 헤더 · 본문이 `feedback.json` 과 같은지, 오류 응답 |
-| `FirebaseEmulatorTest` (8) | 가입 시 users/{uid} 생성, 로그인 · 오류 문구, 설정 저장/읽기(다른 필드 보존), 남의 문서 접근 차단, 피드백 저장 · 전송 · 재전송, **서버가 거절한 기록은 다시 보내지 않음(13주차)** |
+| `FirebaseEmulatorTest` (9) | 가입 시 users/{uid} 생성, 로그인 · 오류 문구, 설정 저장/읽기(다른 필드 보존), 남의 문서 접근 차단, 피드백 저장 · 전송 · 재전송, **서버가 거절한 기록은 다시 보내지 않음(13주차)**, 로그아웃 피드백은 헤더 · uid 없이 서버로 (14주차에 11/25 · 11/26 바뀐 동작에 맞춰 두 테스트 고침: 기본 평소 정류장 없음 · 로그인 없이 피드백) |
 | `FeedbackRejectionTest` (2) | 13주차: 400 · 403 · 404 · 422 는 다시 보내지 않고, 401 · 408 · 429 · 5xx 는 다시 보냄 |
+| `GuestFeedbackTest` (4) | 둘러보기 피드백: 헤더 · uid 없이 `feedback.json` 형식, 401 · 서버 꺼짐 · 400 결과 |
+| `FeedbackAccuracyTest` (4) | 14주차: 확률 구간 경계(0.70 · 0.69 · 0.40 · 0.39), 구간별 기록 · 탄 수, 평균 예측 · 실제 비율, 확률 없음 · `연동 점검` 제외 |

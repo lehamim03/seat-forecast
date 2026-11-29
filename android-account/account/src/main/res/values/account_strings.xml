@@ -95,6 +95,12 @@
     <string name="account_feedback_local_only">이 휴대폰에만 저장됨</string>
     <string name="account_feedback_pending_tag">전송 대기</string>
     <string name="account_feedback_rejected_tag">전송 안 됨</string>
+    <!-- 14주차: 앱 예측과 실제 탑승 -->
+    <string name="account_accuracy_title">앱 예측과 실제 (확률이 있는 기록 %1$d회)</string>
+    <string name="account_accuracy_high">· 70%% 이상이라 한 때: %1$d회 중 %2$d회 탔어요</string>
+    <string name="account_accuracy_mid">· 40~69%%라 한 때: %1$d회 중 %2$d회 탔어요</string>
+    <string name="account_accuracy_low">· 40%% 미만이라 한 때: %1$d회 중 %2$d회 탔어요</string>
+    <string name="account_accuracy_mean">평균 예측 %1$d%% · 실제 탄 비율 %2$d%%</string>
     <string name="account_feedback_prob_tag">예측 %1$d%%</string>
     <string name="account_boarded">탔어요</string>
     <string name="account_not_boarded">못 탔어요</string>

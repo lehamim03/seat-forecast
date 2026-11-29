@@ -20,6 +20,16 @@
             android:textSize="15sp"
             android:textStyle="bold" />
 
+        <!-- 14주차: 앱이 보여 준 확률과 실제 탑승 (확률이 있는 기록이 있을 때만) -->
+        <TextView
+            android:id="@+id/account_history_accuracy"
+            style="@style/AccountCard"
+            android:lineSpacingExtra="4dp"
+            android:padding="16dp"
+            android:textColor="@color/account_text"
+            android:textSize="14sp"
+            android:visibility="gone" />
+
         <com.google.android.material.button.MaterialButton
             android:id="@+id/account_feedback_write"
             android:layout_width="match_parent"

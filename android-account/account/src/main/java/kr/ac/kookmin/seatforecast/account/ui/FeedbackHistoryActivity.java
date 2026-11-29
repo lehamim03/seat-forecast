@@ -21,6 +21,7 @@ import kr.ac.kookmin.seatforecast.account.Account;
 import kr.ac.kookmin.seatforecast.account.Callback;
 import kr.ac.kookmin.seatforecast.account.R;
 import kr.ac.kookmin.seatforecast.account.data.Stops;
+import kr.ac.kookmin.seatforecast.account.feedback.FeedbackAccuracy;
 import kr.ac.kookmin.seatforecast.account.feedback.FeedbackRecord;
 import kr.ac.kookmin.seatforecast.account.feedback.FeedbackRepository;
 import kr.ac.kookmin.seatforecast.account.feedback.FeedbackRequest;
@@ -72,6 +73,7 @@ public class FeedbackHistoryActivity extends AppCompatActivity {
                 progress.setVisibility(View.GONE);
                 int[] stats = FeedbackRecord.monthStats(records, FeedbackRequest.today().substring(0, 7));
                 summary.setText(getString(R.string.account_menu_history_sub, stats[0], stats[1]));
+                showAccuracy(FeedbackAccuracy.of(records));
                 list.removeAllViews();
                 if (records.isEmpty()) {
                     addEmpty();
@@ -87,6 +89,25 @@ public class FeedbackHistoryActivity extends AppCompatActivity {
                 summary.setText(message);
             }
         });
+    }
+
+    /** 14주차: 앱이 말한 확률 구간별로 실제로 몇 번 탔는지 (확률이 있는 기록이 없으면 숨김) */
+    private void showAccuracy(FeedbackAccuracy a) {
+        TextView view = findViewById(R.id.account_history_accuracy);
+        if (a.total == 0) {
+            view.setVisibility(View.GONE);
+            return;
+        }
+        int[] titles = {R.string.account_accuracy_high, R.string.account_accuracy_mid, R.string.account_accuracy_low};
+        StringBuilder sb = new StringBuilder(getString(R.string.account_accuracy_title, a.total));
+        for (int i = 0; i < titles.length; i++) {
+            if (a.buckets[i][0] == 0) continue;
+            sb.append('\n').append(getString(titles[i], a.buckets[i][0], a.buckets[i][1]));
+        }
+        sb.append('\n').append(getString(R.string.account_accuracy_mean,
+                Math.round(a.meanPredicted * 100), Math.round(a.boardedRate * 100)));
+        view.setText(sb);
+        view.setVisibility(View.VISIBLE);
     }
 
     private View row(LayoutInflater inflater, FeedbackRecord r) {

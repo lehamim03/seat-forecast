@@ -152,8 +152,9 @@ public class FirebaseEmulatorTest {
         assertEquals(email, doc.getString("email"));
         assertEquals("창록", doc.getString("nickname"));
         assertNotNull(doc.getTimestamp("created_at"));
-        assertEquals("203000063", doc.getString("home_stop_id"));
-        assertEquals("8800", doc.getString("my_route"));
+        // 11/25 출발지 · 도착지 모드부터 고정 평소 정류장 · 노선 기본값 없음 (예전 필드는 읽기만) — 14주차에 테스트를 맞춤
+        assertNull(doc.getString("home_stop_id"));
+        assertNull(doc.getString("my_route"));
         assertEquals("09:00", doc.getString("arrive_by"));
     }
 
@@ -356,12 +357,19 @@ public class FirebaseEmulatorTest {
     }
 
     @Test
-    public void feedbackNeedsLogin() throws Exception {
+    public void feedbackWithoutLoginGoesToServerAsGuest() throws Exception {
+        // 11/26 부터 로그아웃 · 둘러보기에서도 피드백을 서버로 (현장 시험) — 헤더 · uid 없이 (14주차에 테스트를 맞춤)
         Account.signOut();
+        server.enqueue(new MockResponse().setResponseCode(201).setBody("{\"id\": \"fb_guest\"}"));
         Result<FeedbackRepository.SubmitResult> r = new Result<>();
-        feedbackRepo().submit(new FeedbackRequest(null, "2026-11-09", "8800", "203000063", true, null, ""), r);
+        feedbackRepo().submit(new FeedbackRequest(null, "2026-11-09", "8800", "203000063", true, 0.8, ""), r);
         r.await();
-        assertEquals("로그인이 필요합니다.", r.error);
-        assertEquals(0, server.getRequestCount());
+        assertNull(r.error);
+        assertTrue(r.value.sentToServer);
+        assertNull(r.value.localOnlyMessage);
+        RecordedRequest req = server.takeRequest(5, TimeUnit.SECONDS);
+        assertNotNull(req);
+        assertNull(req.getHeader("Authorization"));
+        assertFalse(req.getBody().readUtf8().contains("\"uid\""));
     }
 }
