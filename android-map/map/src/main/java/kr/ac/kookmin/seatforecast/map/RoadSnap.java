@@ -47,6 +47,13 @@ final class RoadSnap {
     static final int CHUNK = 31;
     static final double MAX_RATIO = 1.5;
     static final double MAX_EXTRA_KM = 0.3;
+    /**
+     * 도로 선이 정류장 직선에서 옆으로 벗어나도 되는 거리 — max({@value #MAX_SIDE_KM}km, 직선의 {@value #MAX_SIDE_RATIO}배).
+     * 고속도로 경유점(반포IC → 한남IC 2.2km)에서 TMAP 이 IC 로 나가 신논현역을 돌아오는 선(1.4배라 길이로는 못 거름,
+     * 옆으로 약 0.9km)을 직선으로 두려고.
+     */
+    static final double MAX_SIDE_KM = 0.25;
+    static final double MAX_SIDE_RATIO = 0.15;
     /** 이보다 짧은 구간은 직선 그대로 (정류장 두 개가 거의 같은 곳) */
     static final double MIN_SEGMENT_KM = 0.05;
 
@@ -97,7 +104,7 @@ final class RoadSnap {
         if (data == null || !data.trip) return false;
         RoadSnap snap = from(activity);
         if (snap == null) return false;
-        List<RouteData.Feature> lines = new ArrayList<>(data.topLines());   // 지도에 그리는 순위 선만, 1순위부터
+        List<RouteData.Feature> lines = needsSnap(data.topLines());   // 지도에 그리는 순위 선만, 1순위부터
         if (lines.isEmpty()) return false;
         new Thread(() -> {
             boolean changed = false;
@@ -119,6 +126,16 @@ final class RoadSnap {
             });
         }, "road-snap").start();
         return true;
+    }
+
+    /**
+     * 도로 모양으로 다시 그릴 선 — 서버가 실제 노선 선을 준 것(exact=true: 경기 버스 노선 선 · ODsay loadLane)은 빼고
+     * 정류장 좌표만 이은 선만. TMAP 은 승용차 길이라 버스가 실제로 다니는 길과 다를 수 있음.
+     */
+    static List<RouteData.Feature> needsSnap(List<RouteData.Feature> lines) {
+        List<RouteData.Feature> out = new ArrayList<>();
+        for (RouteData.Feature f : lines) if (!f.p().optBoolean("exact")) out.add(f);
+        return out;
     }
 
     /** 정류장 순서 → 도로 모양 선 (저장된 것이 있으면 요청하지 않음) */
@@ -233,7 +250,20 @@ final class RoadSnap {
         double straight = km(a, b);
         if (road == null || road.size() < 2 || straight < MIN_SEGMENT_KM) return false;
         double length = km(a, road.get(0)) + length(road) + km(road.get(road.size() - 1), b);
-        return length <= Math.max(straight * MAX_RATIO, straight + MAX_EXTRA_KM);
+        if (length > Math.max(straight * MAX_RATIO, straight + MAX_EXTRA_KM)) return false;
+        double side = Math.max(MAX_SIDE_KM, straight * MAX_SIDE_RATIO);
+        for (RouteData.Pt p : road) if (sideKm(a, b, p) > side) return false;
+        return true;
+    }
+
+    /** 점 p 와 선분 a–b 사이 km (평면 근사) */
+    static double sideKm(RouteData.Pt a, RouteData.Pt b, RouteData.Pt p) {
+        double k = 111.32 * Math.cos(Math.toRadians((a.lat() + b.lat()) / 2));
+        double bx = (b.lon() - a.lon()) * k, by = (b.lat() - a.lat()) * 110.57;
+        double px = (p.lon() - a.lon()) * k, py = (p.lat() - a.lat()) * 110.57;
+        double len2 = bx * bx + by * by;
+        double t = len2 == 0 ? 0 : Math.max(0, Math.min(1, (px * bx + py * by) / len2));
+        return Math.hypot(px - t * bx, py - t * by);
     }
 
     static double length(List<RouteData.Pt> line) {
@@ -250,7 +280,7 @@ final class RoadSnap {
     }
 
     static String cacheKey(List<RouteData.Pt> stops) {
-        StringBuilder sb = new StringBuilder("v1");
+        StringBuilder sb = new StringBuilder("v2");   // v2: 옆으로 벗어난 구간도 직선 (예전 저장분은 다시 계산)
         for (RouteData.Pt p : stops) sb.append(String.format(Locale.US, "|%.5f,%.5f", p.lon(), p.lat()));
         try {
             byte[] hash = MessageDigest.getInstance("SHA-1").digest(sb.toString().getBytes(StandardCharsets.UTF_8));
