@@ -45,6 +45,13 @@ final class RoadSnap {
     static final String URL = "https://apis.openapi.sk.com/tmap/routes/routeSequential30?version=1";
     /** 한 요청의 점 수 (출발 + 경유 29 + 도착) */
     static final int CHUNK = 31;
+    /** 실제 노선 선을 도로 위로 붙이기 (TMAP 도로 매칭 — 경로를 새로 찾지 않고 점마다 가까운 도로로) */
+    static final String MATCH_URL = "https://apis.openapi.sk.com/tmap/road/matchToRoads?version=1";
+    /** 도로 매칭 한 요청의 점 수 (matchToRoads 최대 100) */
+    static final int MATCH_CHUNK = 100;
+    /** 매칭한 선이 원래 선보다 이만큼 넘게 길면 (다른 길로 붙음) 그 조각은 원래 선 그대로 */
+    static final double MATCH_MAX_RATIO = 1.2;
+    static final double MATCH_MAX_EXTRA_KM = 0.2;
     static final double MAX_RATIO = 1.5;
     static final double MAX_EXTRA_KM = 0.3;
     /**
@@ -104,14 +111,15 @@ final class RoadSnap {
         if (data == null || !data.trip) return false;
         RoadSnap snap = from(activity);
         if (snap == null) return false;
-        List<RouteData.Feature> lines = needsSnap(data.topLines());   // 지도에 그리는 순위 선만, 1순위부터
+        List<RouteData.Feature> lines = data.topLines();   // 지도에 그리는 순위 선만, 1순위부터
         if (lines.isEmpty()) return false;
         new Thread(() -> {
             boolean changed = false;
             for (RouteData.Feature f : lines) {
                 if (data.road.containsKey(f)) continue;
                 try {
-                    data.road.put(f, snap.snap(f.pts()));
+                    // 실제 노선 선(exact): 도로 매칭으로 10~20m 어긋난 점만 도로 위로 / 정류장만 이은 선: 경로 찾기 + 검사
+                    data.road.put(f, f.p().optBoolean("exact") ? snap.match(f.pts()) : snap.snap(f.pts()));
                     changed = true;
                     activity.runOnUiThread(() -> {
                         if (!activity.isFinishing() && !activity.isDestroyed()) onUpdate.run();
@@ -129,13 +137,50 @@ final class RoadSnap {
     }
 
     /**
-     * 도로 모양으로 다시 그릴 선 — 서버가 실제 노선 선을 준 것(exact=true: 경기 버스 노선 선 · ODsay loadLane)은 빼고
-     * 정류장 좌표만 이은 선만. TMAP 은 승용차 길이라 버스가 실제로 다니는 길과 다를 수 있음.
+     * 실제 노선 선 → 도로 위 선 (TMAP matchToRoads). ODsay 선은 점 사이가 100m 넘게 비어 굽은 길을 가로지르고
+     * 도로에서 10~20m 어긋나 보임 — 점마다 가까운 도로로 붙이고 도로 굽은 점을 채움. 승용차 경로를 찾지 않아 돌아가지 않음.
+     * 조각마다 매칭 선이 원래보다 많이 길면 그 조각은 원래 선. 저장된 것이 있으면 요청하지 않음.
      */
-    static List<RouteData.Feature> needsSnap(List<RouteData.Feature> lines) {
-        List<RouteData.Feature> out = new ArrayList<>();
-        for (RouteData.Feature f : lines) if (!f.p().optBoolean("exact")) out.add(f);
+    List<RouteData.Pt> match(List<RouteData.Pt> line) throws IOException, JSONException {
+        if (line.size() < 2) return line;
+        String id = "m" + cacheKey(line);
+        synchronized (MEMORY) {
+            List<RouteData.Pt> hit = MEMORY.get(id);
+            if (hit != null) return hit;
+        }
+        File file = new File(cacheDir, id + ".json");
+        List<RouteData.Pt> out = null;
+        if (file.exists()) {
+            try (InputStream in = new FileInputStream(file)) {
+                out = parsePoints(new JSONArray(read(in)));
+            } catch (IOException | JSONException e) {
+                //noinspection ResultOfMethodCallIgnored
+                file.delete();
+            }
+        }
+        if (out == null) {
+            out = new ArrayList<>();
+            for (int start = 0; start < line.size() - 1; ) {
+                int end = Math.min(start + MATCH_CHUNK - 1, line.size() - 1);
+                List<RouteData.Pt> src = line.subList(start, end + 1);
+                List<RouteData.Pt> got = matched(postForm(MATCH_URL, matchForm(src)));
+                append(out, matchPlausible(src, got) ? got : src);
+                start = end;
+            }
+            try (OutputStream o = new FileOutputStream(file)) {
+                o.write(toJson(out).toString().getBytes(StandardCharsets.UTF_8));
+            } catch (IOException ignored) {
+                // 저장 못 해도 이번에는 그림
+            }
+        }
+        synchronized (MEMORY) {
+            MEMORY.put(id, out);
+        }
         return out;
+    }
+
+    private static void append(List<RouteData.Pt> out, List<RouteData.Pt> part) {
+        for (RouteData.Pt p : part) if (out.isEmpty() || !out.get(out.size() - 1).equals(p)) out.add(p);
     }
 
     /** 정류장 순서 → 도로 모양 선 (저장된 것이 있으면 요청하지 않음) */
@@ -179,6 +224,35 @@ final class RoadSnap {
     }
 
     // ── 순수 함수 (단위 테스트) ──
+
+    /** matchToRoads 요청 본문 (form) — coords=경도,위도|경도,위도… */
+    static String matchForm(List<RouteData.Pt> chunk) {
+        StringBuilder sb = new StringBuilder("responseType=1&coords=");
+        for (int i = 0; i < chunk.size(); i++) {
+            if (i > 0) sb.append("%7C");   // |
+            sb.append(fmt(chunk.get(i).lon())).append("%2C").append(fmt(chunk.get(i).lat()));
+        }
+        return sb.toString();
+    }
+
+    /** matchToRoads 응답 → 도로 위 선 (matchedPoints 의 matchedLocation 차례로, 같은 점은 한 번) */
+    static List<RouteData.Pt> matched(JSONObject response) throws JSONException {
+        JSONArray pts = response.getJSONObject("resultData").getJSONArray("matchedPoints");
+        List<RouteData.Pt> out = new ArrayList<>();
+        for (int i = 0; i < pts.length(); i++) {
+            JSONObject at = pts.getJSONObject(i).getJSONObject("matchedLocation");
+            RouteData.Pt p = new RouteData.Pt(at.getDouble("longitude"), at.getDouble("latitude"));
+            if (out.isEmpty() || !out.get(out.size() - 1).equals(p)) out.add(p);
+        }
+        return out;
+    }
+
+    /** 매칭 선이 원래 선과 길이가 비슷할 때만 (다른 도로로 붙어 돌아가면 원래 선) */
+    static boolean matchPlausible(List<RouteData.Pt> src, List<RouteData.Pt> got) {
+        if (got == null || got.size() < 2) return false;
+        double a = length(src), b = length(got);
+        return b <= Math.max(a * MATCH_MAX_RATIO, a + MATCH_MAX_EXTRA_KM);
+    }
 
     /** TMAP routeSequential30 요청 본문 — 좌표는 WGS84 (경도 x, 위도 y) */
     static JSONObject body(List<RouteData.Pt> chunk) throws JSONException {
@@ -300,6 +374,29 @@ final class RoadSnap {
 
     private static String fmt(double v) {
         return String.format(Locale.US, "%.6f", v);
+    }
+
+    private JSONObject postForm(String url, String form) throws IOException, JSONException {
+        HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
+        con.setConnectTimeout(10_000);
+        con.setReadTimeout(20_000);
+        con.setRequestMethod("POST");
+        con.setDoOutput(true);
+        con.setRequestProperty("appKey", key);
+        con.setRequestProperty("Content-Type", "application/x-www-form-urlencoded");
+        con.setRequestProperty("Accept", "application/json");
+        try {
+            try (OutputStream o = con.getOutputStream()) {
+                o.write(form.getBytes(StandardCharsets.UTF_8));
+            }
+            int code = con.getResponseCode();
+            if (code / 100 != 2) throw new IOException("TMAP 도로 매칭 응답 " + code);
+            try (InputStream in = con.getInputStream()) {
+                return new JSONObject(read(in));
+            }
+        } finally {
+            con.disconnect();
+        }
     }
 
     private JSONObject post(JSONObject body) throws IOException, JSONException {

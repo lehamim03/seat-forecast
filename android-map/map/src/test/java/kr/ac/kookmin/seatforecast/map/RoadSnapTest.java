@@ -81,14 +81,22 @@ public class RoadSnapTest {
         assertEquals(3, RoadSnap.merge(Arrays.asList(banpo, hannam), List.of(highway)).size());
     }
 
-    /** 서버가 실제 노선 선을 준 선(exact)은 TMAP(승용차 길)으로 다시 그리지 않음 */
+    /** 실제 노선 선(exact) 도로 매칭 — 요청 본문 · 응답(matchedLocation 차례) · 길이 검사 */
     @Test
-    public void exactServerLinesAreNotSnapped() throws Exception {
-        List<RouteData.Pt> pts = Arrays.asList(pt(127.0, 37.0), pt(127.01, 37.0));
-        RouteData.Feature exact = new RouteData.Feature("transfer", new JSONObject().put("exact", true), pts);
-        RouteData.Feature stops = new RouteData.Feature("transfer", new JSONObject().put("exact", false), pts);
-        RouteData.Feature old = new RouteData.Feature("transfer", new JSONObject(), pts);   // 예전 서버 (exact 없음)
-        assertEquals(Arrays.asList(stops, old), RoadSnap.needsSnap(Arrays.asList(exact, stops, old)));
+    public void roadMatchingFormResponseAndGuard() throws Exception {
+        List<RouteData.Pt> src = Arrays.asList(pt(126.96212, 37.59831), pt(126.96187, 37.59844));
+        assertEquals("responseType=1&coords=126.962120%2C37.598310%7C126.961870%2C37.598440", RoadSnap.matchForm(src));
+        JSONObject res = new JSONObject("{\"resultData\":{\"matchedPoints\":["
+                + "{\"matchedLocation\":{\"latitude\":37.59818,\"longitude\":126.96204},\"sourceIndex\":0},"
+                + "{\"matchedLocation\":{\"latitude\":37.5984,\"longitude\":126.96167}},"
+                + "{\"matchedLocation\":{\"latitude\":37.5984,\"longitude\":126.96167}},"
+                + "{\"matchedLocation\":{\"latitude\":37.59832,\"longitude\":126.9618},\"sourceIndex\":1}]}}");
+        List<RouteData.Pt> got = RoadSnap.matched(res);
+        assertEquals(Arrays.asList(pt(126.96204, 37.59818), pt(126.96167, 37.5984), pt(126.9618, 37.59832)), got);
+        assertTrue(RoadSnap.matchPlausible(src, got));
+        // 다른 길로 붙어 1km 넘게 돌아간 매칭은 버림
+        List<RouteData.Pt> far = Arrays.asList(src.get(0), pt(126.975, 37.598), src.get(1));
+        assertFalse(RoadSnap.matchPlausible(src, far));
     }
 
     @Test
