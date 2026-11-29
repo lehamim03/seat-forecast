@@ -12,7 +12,8 @@
     <string name="alt_actual_boarded">그날 실제로 · %1$s 탑승 → %2$s 도착</string>
     <string name="alt_actual_boarded_total">그날 실제로 · %1$s 탑승 → %2$s 도착 (%3$s)</string>
     <string name="alt_actual_boarded_only">그날 실제로 · %1$s 탑승</string>
-    <string name="alt_actual_skipped">만석 %1$d대 보내고 </string>
+    <!-- 끝 공백은 안드로이드가 지우므로 따옴표로 감쌈 (14주차: "보내고07:30" 처럼 붙어 보이던 것) -->
+    <string name="alt_actual_skipped">"만석 %1$d대 보내고 "</string>
     <string name="alt_actual_none">그날 실제로 · 다가온 버스가 모두 만석이라 못 탐</string>
     <string name="alt_current_location">현재 위치</string>
     <string name="alt_destination">도착지</string>
