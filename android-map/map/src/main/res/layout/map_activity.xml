@@ -213,7 +213,11 @@
             </LinearLayout>
         </LinearLayout>
 
-        <!-- 접으면 숨는 부분 -->
+        <ScrollView
+            android:id="@+id/map_sheet_scroll"
+            android:layout_width="match_parent"
+            android:layout_height="240dp"
+            android:fillViewport="false">
         <LinearLayout
             android:id="@+id/map_sheet_body"
             android:layout_width="match_parent"
@@ -274,5 +278,6 @@
                 android:textStyle="bold" />
         </LinearLayout>
         </LinearLayout>
+        </ScrollView>
     </LinearLayout>
 </LinearLayout>
