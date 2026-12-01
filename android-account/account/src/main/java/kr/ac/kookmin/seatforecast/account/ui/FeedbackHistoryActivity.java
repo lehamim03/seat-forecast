@@ -9,6 +9,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
@@ -36,6 +37,8 @@ public class FeedbackHistoryActivity extends AppCompatActivity {
     private TextView summary;
     private LinearLayout list;
     private ProgressBar progress;
+    private android.widget.Button writeButton;
+    private FeedbackRecord latest;
 
     private final ActivityResultLauncher<Intent> write = registerForActivityResult(
             new ActivityResultContracts.StartActivityForResult(), r -> load());
@@ -53,9 +56,16 @@ public class FeedbackHistoryActivity extends AppCompatActivity {
         summary = findViewById(R.id.account_history_summary);
         list = findViewById(R.id.account_feedback_list);
         progress = findViewById(R.id.account_progress);
-        // 값 없이 열면 FeedbackActivity 가 평소 노선 · 정류장으로 채움
-        findViewById(R.id.account_feedback_write).setOnClickListener(
-                v -> write.launch(new Intent(this, FeedbackActivity.class)));
+        // FeedbackActivity 는 노선 · 정류장 없이 열면 바로 닫힘 — 가장 최근에 남긴 버스로 다시 남기기,
+        // 기록이 없으면 추천 카드에서 남기라고 안내 (확률은 지금 앱이 보여 준 값이 아니므로 보내지 않음)
+        writeButton = findViewById(R.id.account_feedback_write);
+        writeButton.setOnClickListener(v -> {
+            if (latest == null) {
+                Toast.makeText(this, R.string.account_feedback_need_option, Toast.LENGTH_LONG).show();
+                return;
+            }
+            write.launch(FeedbackActivity.newIntent(this, latest.route, latest.stopId, latest.stopName, null));
+        });
         load();
     }
 
@@ -74,6 +84,7 @@ public class FeedbackHistoryActivity extends AppCompatActivity {
                 int[] stats = FeedbackRecord.monthStats(records, FeedbackRequest.today().substring(0, 7));
                 summary.setText(getString(R.string.account_menu_history_sub, stats[0], stats[1]));
                 showAccuracy(FeedbackAccuracy.of(records));
+                bindWrite(records);
                 list.removeAllViews();
                 if (records.isEmpty()) {
                     addEmpty();
@@ -89,6 +100,19 @@ public class FeedbackHistoryActivity extends AppCompatActivity {
                 summary.setText(message);
             }
         });
+    }
+
+    /** '탑승 결과 남기기' 버튼 — 가장 최근 기록(노선 · 정류장이 있는 것)의 버스로, 없으면 기본 문구 */
+    private void bindWrite(List<FeedbackRecord> records) {
+        latest = null;
+        for (FeedbackRecord r : records) {
+            if (r.route != null && !r.route.isEmpty() && r.stopId != null && !r.stopId.isEmpty()) {
+                latest = r;
+                break;
+            }
+        }
+        writeButton.setText(latest == null ? getString(R.string.account_feedback_write)
+                : getString(R.string.account_feedback_write_again, latest.route, latest.stopLabel()));
     }
 
     /** 14주차: 앱이 말한 확률 구간별로 실제로 몇 번 탔는지 (확률이 있는 기록이 없으면 숨김) */

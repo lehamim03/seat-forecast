@@ -85,6 +85,7 @@
     <string name="account_feedback_title">탑승 피드백</string>
     <string name="account_feedback_empty">아직 남긴 피드백이 없습니다.</string>
     <string name="account_feedback_write">탑승 결과 남기기</string>
+    <string name="account_feedback_write_again">%1$s · %2$s 탑승 결과 남기기</string>
     <string name="account_feedback_question">오늘 %1$s 탑승 결과는?</string>
     <string name="account_feedback_why">알려주시면 탑승 확률 예측이 더 정확해져요.</string>
     <string name="account_feedback_stop">탄 정류장</string>
