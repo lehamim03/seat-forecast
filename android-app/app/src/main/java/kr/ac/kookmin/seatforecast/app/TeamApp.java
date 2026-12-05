@@ -41,5 +41,6 @@ public class TeamApp extends Application {
         Alternatives.init(new TeamAltHost(), new ApiAlternativesSource(BuildConfig.SERVER_BASE_URL));
         // C: 13주차 지도 · 경로 목록 — GET /api/v1/map · /api/v1/route-choices · /api/v1/recommendations
         MapServer.setBaseUrl(BuildConfig.SERVER_BASE_URL);
+        if (BuildConfig.DEBUG) MapServer.setGeometryBaseUrl(BuildConfig.DEBUG_MAP_BASE_URL);
     }
 }

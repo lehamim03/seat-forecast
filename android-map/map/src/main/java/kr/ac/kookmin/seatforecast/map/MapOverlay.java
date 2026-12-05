@@ -23,13 +23,13 @@ final class MapOverlay {
     private final List<RouteLine> comparison = new ArrayList<>();
     private Label device;
     /** 고른 순위에 선이 없을 때 탈 정류장 표시 */
-    private Label boarding;
+    private final List<Label> journeyLabels = new ArrayList<>();
     private final List<LatLng> nearby = new ArrayList<>();
 
-    MapOverlay(KakaoMap map, float density, MapExample example) {
+    MapOverlay(KakaoMap map, float density, MapExample example, boolean trip) {
         this.map = map;
         this.density = density;
-        for (MapExample.Stop stop : example.stops) {
+        if (!trip) for (MapExample.Stop stop : example.stops) {
             label(stop.point(), stop.name(), Color.rgb(49, 58, 72), false);
             nearby.add(stop.point());
         }
@@ -113,10 +113,8 @@ final class MapOverlay {
             this.selected.remove();
             this.selected = null;
         }
-        if (boarding != null) {
-            boarding.remove();
-            boarding = null;
-        }
+        for (Label marker : journeyLabels) marker.remove();
+        journeyLabels.clear();
         List<org.json.JSONObject> top = data.top();
         org.json.JSONObject option = top.isEmpty() ? null : top.get(Math.max(0, Math.min(selected, top.size() - 1)));
         RouteData.Feature chosenLine = data.lineFor(option);
@@ -124,27 +122,33 @@ final class MapOverlay {
         List<LatLng> chosenPoints = new ArrayList<>();
         for (RouteData.Feature f : data.topLines()) {
             boolean chosen = f == chosenLine;
-            List<LatLng> points = new ArrayList<>();
-            for (RouteData.Pt point : data.shape(f)) points.add(LatLng.from(point.lat(), point.lon()));
-            int color = chosen ? RouteUi.RED : RouteUi.GRAY_LINE;
-            RouteLine line = line(new MapExample.Line(f.value("route"), color, points),
-                    RouteLineStyle.from(px(chosen ? 5 : 3), color, px(1), Color.WHITE));
-            line.setZOrder(chosen ? 3 : 0);
-            comparison.add(line);
-            focus.addAll(points);
-            if (chosen) chosenPoints.addAll(points);
+            for (RouteData.MapPart part : data.mapParts(f)) {
+                List<LatLng> points = new ArrayList<>();
+                for (RouteData.Pt point : part.points()) points.add(LatLng.from(point.lat(), point.lon()));
+                int color = chosen ? (part.walk() ? Color.rgb(25, 94, 188) : RouteUi.RED) : RouteUi.GRAY_LINE;
+                RouteLine line = line(new MapExample.Line(f.value("route"), color, points),
+                        RouteLineStyle.from(px(part.walk() ? 4 : (chosen ? 5 : 3)), color, px(1), Color.WHITE));
+                line.setZOrder(chosen ? (part.walk() ? 4 : 3) : 0);
+                comparison.add(line);
+                focus.addAll(points);
+                if (chosen) chosenPoints.addAll(points);
+            }
         }
-        if (chosenLine == null && option != null) {
-            org.json.JSONObject stop = option.optJSONObject("stop");
-            if (stop != null && stop.has("lat") && !stop.isNull("lat")) {
-                LatLng at = LatLng.from(stop.optDouble("lat"), stop.optDouble("lng"));
-                boarding = label(at, "탑승 · " + RouteUi.routeName(option), RouteUi.RED, true);
-                chosenPoints.add(at);
-            }
-            for (String kind : new String[]{"me", "destination"}) {
-                RouteData.Pt p = data.point(kind);
-                if (p != null) chosenPoints.add(LatLng.from(p.lat(), p.lon()));
-            }
+        for (RouteData.StopPlace stop : data.stopsFor(option)) {
+            LatLng at = LatLng.from(stop.point().lat(), stop.point().lon());
+            journeyLabels.add(textLabel(map, density, at, stop.label(),
+                    stop.role().contains("승차") ? Color.rgb(12, 101, 83) : RouteUi.INK,
+                    stop.role().contains("승차"), 90));
+            chosenPoints.add(at);
+        }
+        if (option != null) for (RouteData.Feature bus : data.vehicles(option.optString("route"))) {
+            RouteData.Pt at = bus.pts().get(0);
+            journeyLabels.add(label(LatLng.from(at.lat(), at.lon()), RouteData.vehicleLabel(bus),
+                    Color.rgb(22, 85, 150), true));
+        }
+        for (String kind : new String[]{"me", "destination"}) {
+            RouteData.Pt p = data.point(kind);
+            if (p != null) chosenPoints.add(LatLng.from(p.lat(), p.lon()));
         }
         if (fit) {
             List<LatLng> target = chosenPoints.isEmpty() ? focus : chosenPoints;
@@ -152,6 +156,16 @@ final class MapOverlay {
                 map.moveCamera(CameraUpdateFactory.fitMapPoints(target.toArray(new LatLng[0]), px(40)));
             }
         }
+    }
+
+    void focusWalk(RouteData.MapPart walk) {
+        List<LatLng> path = new ArrayList<>();
+        for (RouteData.Pt p : walk.points()) path.add(LatLng.from(p.lat(), p.lon()));
+        map.moveCamera(CameraUpdateFactory.fitMapPoints(path.toArray(new LatLng[0]), px(40)));
+    }
+
+    void focusStop(RouteData.StopPlace stop) {
+        map.moveCamera(CameraUpdateFactory.newCenterPosition(LatLng.from(stop.point().lat(), stop.point().lon()), 17));
     }
 
     void locate(LatLng point) {
@@ -181,20 +195,33 @@ final class MapOverlay {
     }
 
     static Label textLabel(KakaoMap map, float density, LatLng point, String title, int color, boolean below) {
+        return textLabel(map, density, point, title, color, below, title.equals("내 위치") ? 100 : 10);
+    }
+
+    private static Label textLabel(KakaoMap map, float density, LatLng point, String title, int color, boolean below, int rank) {
         Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
         paint.setTypeface(Typeface.DEFAULT_BOLD);
         paint.setTextSize(11 * density);
         float padding = 7 * density;
         int width = (int) Math.ceil(paint.measureText(title) + padding * 2);
         int height = Math.max(1, Math.round(22 * density));
-        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        int tip = Math.max(1, Math.round(5 * density));
+        Bitmap bitmap = Bitmap.createBitmap(width, height + tip, Bitmap.Config.ARGB_8888);
         Canvas canvas = new Canvas(bitmap);
         paint.setColor(color);
-        canvas.drawRoundRect(0, 0, width, height, padding, padding, paint);
+        float offset = below ? tip : 0;
+        canvas.drawRoundRect(0, offset, width, offset + height, padding, padding, paint);
+        android.graphics.Path pointer = new android.graphics.Path();
+        float edge = below ? tip : height;
+        pointer.moveTo(width / 2f - tip, edge);
+        pointer.lineTo(width / 2f, below ? 0 : height + tip);
+        pointer.lineTo(width / 2f + tip, edge);
+        pointer.close();
+        canvas.drawPath(pointer, paint);
         paint.setColor(Color.WHITE);
-        canvas.drawText(title, padding, (height - paint.ascent() - paint.descent()) / 2, paint);
+        canvas.drawText(title, padding, offset + (height - paint.ascent() - paint.descent()) / 2, paint);
         return map.getLabelManager().getLayer().addLabel(LabelOptions.from(point)
-                .setRank(title.equals("내 위치") ? 100 : 10)
+                .setRank(rank)
                 .setStyles(LabelStyle.from(bitmap).setAnchorPoint(.5f, below ? 0f : 1f)));
     }
 }

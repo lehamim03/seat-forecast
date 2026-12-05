@@ -23,6 +23,19 @@ public class TripRouteDataTest {
     }
 
     @Test
+    public void seoulGeometryBelongsToAnIndividualChoice() throws Exception {
+        var section = new JSONObject().put("mode", "subway").put("from", "명동").put("to", "성신여대입구")
+                .put("line", "4호선").put("points", new org.json.JSONArray("[[126.98,37.56],[127.01,37.59]]"));
+        var sections = new org.json.JSONArray().put(section);
+        var groups = new JSONObject().put("routes", new org.json.JSONArray().put(
+                new JSONObject().put("choices", new org.json.JSONArray().put(new JSONObject().put("sections", sections)))));
+        assertTrue(RouteData.allChoicesHaveSections(groups));
+        assertEquals("성신여대입구", RouteData.Section.read(sections).get(0).end());
+        groups.getJSONArray("routes").getJSONObject(0).getJSONArray("choices").put(new JSONObject());
+        assertFalse(RouteData.allChoicesHaveSections(groups));
+    }
+
+    @Test
     public void tripModeCardsAndLines() throws Exception {
         RouteData d = data();
         assertTrue(d.trip);
@@ -49,6 +62,46 @@ public class TripRouteDataTest {
         assertEquals("09:10", d.eta(d.best("수인분당선"), subway));
         RouteData.Choice bus = d.choices.get("8100").get(0);
         assertFalse(d.hasShape("수인분당선", bus));
+    }
+
+    @Test
+    public void walkSectionsBelongToTheSelectedItinerary() throws Exception {
+        RouteData d = data();
+        java.util.List<RouteData.Pt> pts = java.util.List.of(new RouteData.Pt(127, 37),
+                new RouteData.Pt(127, 37.1), new RouteData.Pt(127.01, 37.1), new RouteData.Pt(127, 37.2));
+        JSONObject p = new JSONObject().put("route", "8800").put("summary", "서울시청 → 1711");
+        RouteData.Feature bus = new RouteData.Feature("transfer", p.put("walk_split", 2), pts);
+        d.features.add(new RouteData.Feature("transfer_walk", p, pts.subList(1, 3)));
+        d.features.add(new RouteData.Feature("arrival_walk",
+                new JSONObject(p.toString()).put("summary", "다른 환승"), pts.subList(0, 2)));
+        var parts = d.mapParts(bus);
+        assertEquals(3, parts.size());
+        assertEquals(pts.subList(0, 2), parts.get(0).points());
+        assertEquals("transfer_walk", parts.get(1).kind());
+        assertEquals(pts.subList(2, 4), parts.get(2).points());
+        d.features.add(new RouteData.Feature("arrival_walk", p, pts.subList(2, 4)));
+        assertEquals("arrival_walk", d.mapParts(bus).get(3).kind());
+        d.features.removeIf(f -> f.kind().equals("transfer_walk"));
+        assertEquals(3, d.mapParts(bus).size()); // 누락된 환승 도보는 직선으로 대체하지 않음
+    }
+
+    @Test
+    public void boardingMarkerAndSeatsUseReportedValues() throws Exception {
+        RouteData d = data();
+        JSONObject option = new JSONObject().put("route", "8800").put("stop",
+                new JSONObject().put("id", "a").put("name", "삼성1차아파트"));
+        RouteData.Pt actual = new RouteData.Pt(127.04, 37.26);
+        d.features.add(new RouteData.Feature("stop", new JSONObject().put("stop_id", "a"), java.util.List.of(actual)));
+        assertEquals(new RouteData.StopPlace("첫 승차", "삼성1차아파트", actual), d.stopsFor(option).get(0));
+        option.getJSONObject("stop").put("id", "missing");
+        assertTrue(d.stopsFor(option).isEmpty());
+        JSONObject p = new JSONObject().put("route", "8800");
+        var bus = new RouteData.Feature("bus", p, java.util.List.of(actual));
+        d.features.add(bus);
+        assertEquals("8800번 · 잔여석 미확인", RouteData.vehicleLabel(bus));
+        p.put("remain_seat", 0);
+        assertEquals("8800번 · 잔여 0석", RouteData.vehicleLabel(bus));
+        assertTrue(d.vehicles("3007").isEmpty());
     }
 
     @Test

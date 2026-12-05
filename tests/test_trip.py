@@ -44,6 +44,8 @@ class TripTest(unittest.TestCase):
                        mock.patch.object(anywhere, "get", fake_get),
                        mock.patch.object(incidents, "fetch_events", lambda: []),
                        # 실제 선 조회(ODsay loadLane · 경기 노선 선)는 시험에서 부르지 않음 — 정류장 좌표로
+                       mock.patch("map_data.walk_path", return_value=([], 0)),
+                       mock.patch("map_data.bus_features", return_value=[]),
                        mock.patch.object(server, "lane_lines", lambda m: []),
                        mock.patch.object(server, "route_line", lambda rid: [])]
         for p in cls.patches:
@@ -119,6 +121,94 @@ class TripTest(unittest.TestCase):
         self.assertEqual([], inc["incidents"])
         self.assertIsNone(inc["push"])
 
+    def test_boarding_walk_and_seoul_alight_use_the_selected_stop(self):
+        def point(kind, xy, **kwargs):
+            return {"properties": {"kind": kind, **kwargs}, "geometry": {"type": "Point", "coordinates": xy}}
+        start, boarding = [127.04, 37.26], [127.041, 37.262]
+        features = [point("me", start), point("stop", boarding, stop_id="near"), point("stop", start, stop_id="origin"),
+                    point("destination", [126.99, 37.61])]
+        server._pedestrian_line.cache_clear()
+        self.addCleanup(server._pedestrian_line.cache_clear)
+        with mock.patch("map_data.walk_path", return_value=([start, boarding], 4)):
+            result = server.add_trip_walks({"features": features})
+            again = server.add_trip_walks(result)
+        walks = [f for f in again["features"] if f["properties"]["kind"] == "boarding_walk"]
+        self.assertEqual(1, len(walks))
+        self.assertEqual(("near", 4), (walks[0]["properties"]["stop_id"], walks[0]["properties"]["minutes"]))
+        choices = [{"from": "서울시청", "seq": 1}, {"from": "다른 방향", "seq": 1}]
+        with mock.patch("transit.route_stations", return_value={1: {"name": "서울시청", "x": 126.98, "y": 37.56}}):
+            server.add_alight_locations({"routes": [{"route": "8800", "choices": choices}]})
+        self.assertEqual([126.98, 37.56], choices[0]["alight_location"])
+        self.assertNotIn("alight_location", choices[1])
+
+    def test_measured_transfer_and_last_walk(self):
+        start, drop = [127.04102, 37.26602], [126.98081, 37.56609]
+        board, last = [126.9774, 37.56856], [126.99404, 37.61075]
+        dest = [126.9971, 37.6108]
+        option = {"route": "8800", "stop": {"lat": start[1], "lng": start[0]},
+                  "alight_stop": "서울시청", "route_choices": [{"summary": "1711 환승"}]}
+        stops = {1: {"name": "출발", "x": start[0], "y": start[1]},
+                 2: {"name": "서울시청", "x": drop[0], "y": drop[1]}}
+        legs = {"8800": {"choices": [{"from": "서울시청", "transfer": "1711 환승", "map_obj": "lane"}]}}
+        with mock.patch("transit.route_stations", return_value=stops), \
+                mock.patch.object(server, "route_line", return_value=[start, drop]), \
+                mock.patch.object(server, "lane_lines", return_value=[[board, last]]):
+            shape, exact, split = server.measured_shape(option, legs)
+        self.assertEqual(2, split)
+        route = {"shape": shape, "exact": exact, "walk_split": split, "route": "8800",
+                 "main": True, "tags": [], "minutes": 100, "transfers": 1, "summary": "8800 → 1711"}
+        result = {"origin": {"lng": start[0], "lat": start[1], "name": "출발"},
+                  "destination": {"lng": dest[0], "lat": dest[1], "name": "국민대"},
+                  "_shapes": [route], "_stops": [], "incidents": []}
+        def features():
+            return {f["properties"]["kind"]: f for f in server.trip_geojson(result)["features"]}
+        def pedestrian(a, b, *, timeout):
+            return [a, [a[0], b[1]], b], 5
+        server._pedestrian_line.cache_clear()
+        self.addCleanup(server._pedestrian_line.cache_clear)
+        with mock.patch("map_data.walk_path", side_effect=pedestrian) as provider:
+            output = features()
+            self.assertEqual(2, output["transfer"]["properties"]["walk_split"])
+            for kind, a, b in [("transfer_walk", drop, board), ("arrival_walk", last, dest)]:
+                self.assertEqual([a, [a[0], b[1]], b], output[kind]["geometry"]["coordinates"])
+            features()
+            self.assertEqual(2, provider.call_count)
+        server._pedestrian_line.cache_clear()
+        with mock.patch("map_data.walk_path", return_value=([start, dest], 3)):
+            output = features()
+            self.assertNotIn("transfer_walk", output)
+            self.assertNotIn("arrival_walk", output)
+            self.assertIn("transfer", output)
+            self.assertEqual([], server.trip_walk(drop, dest))
+
+    def test_local_map_keeps_team_route_and_adds_both_walks(self):
+        import local_map_server
+        bus = [[127.04, 37.266], [126.98, 37.566]]
+        transfer = [[126.9774, 37.56856], [126.99404, 37.61075]]
+        dest = [126.9971, 37.6108]
+        def feature(kind, coords, **props):
+            return {"geometry": {"coordinates": coords}, "properties": {"kind": kind, **props}}
+        def source(params):
+            if not params:
+                return {"features": [feature("route", bus, route="8800", dest="서울시청")]}
+            self.assertEqual(37.266, params["from_lat"])
+            return {"features": [feature("destination", dest), feature("transfer", bus + transfer,
+                    route="8800", summary="버스 8800(출발→서울시청) → 도보 6분 → 1711", exact=True)]}
+        with mock.patch.object(local_map_server, "fetch_map", side_effect=source), \
+                mock.patch.object(server, "route_line", return_value=bus), \
+                mock.patch.object(server, "trip_walk", side_effect=lambda a, b: [list(a), list(b)]):
+            client = TestClient(local_map_server.app)
+            params = {"from_lat": 37.266, "from_lng": 127.04, "to_lat": dest[1], "to_lng": dest[0]}
+            response = client.get("/api/v1/map", params=params)
+            self.assertEqual(200, response.status_code)
+            routes = {f["properties"]["kind"]: f for f in response.json()["features"]}
+            self.assertEqual(2, routes["transfer"]["properties"]["walk_split"])
+            self.assertEqual([bus[-1], transfer[0]], routes["transfer_walk"]["geometry"]["coordinates"])
+            self.assertEqual([transfer[-1], dest], routes["arrival_walk"]["geometry"]["coordinates"])
+            self.assertIsNone(local_map_server.boarding_boundary(
+                [bus[0], [127.01, 37.56], *transfer], {"route_id": "other"}, bus[-1]))
+            self.assertEqual(400, client.get("/api/v1/map?from_lat=37.266").status_code)
+
     def test_seat_unknown_uses_prior(self):
         # 서울 등록 좌석버스처럼 좌석 수가 안 나오면 확률은 평소 탑승률, 만석 경고는 하지 않음
         no_seats = {"206000299": [dict(a, remainSeatCnt1=-1, remainSeatCnt2=-1) for a in ARRIVALS["206000299"]]}
@@ -175,7 +265,7 @@ class TripTest(unittest.TestCase):
                                                 "alight_stop": "서울시청", "summary": "도보 6분 → 버스 1711(서울신문사→국민대앞)"}]}]}
         with mock.patch.object(server, "near_home", lambda *a: ("203000063", 0.2)), \
                 mock.patch.object(server, "live_result", lambda *a: home), \
-                mock.patch.object(server, "measured_shape", lambda o, legs: ([], False)), \
+                mock.patch.object(server, "measured_shape", lambda o, legs: ([], False, None)), \
                 mock.patch.object(server, "stop_coords", lambda: {"203000063": (37.3850, 127.1233)}):   # 출발지 바로 옆
             code, body = self.get(f"/api/v1/recommendations?{FROM}")
         self.assertEqual(200, code, body)
