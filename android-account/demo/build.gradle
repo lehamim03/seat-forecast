@@ -8,6 +8,10 @@ if (hasGoogleServices) {
     apply plugin: 'com.google.gms.google-services'
 }
 
+def local = new Properties()
+def localFile = rootProject.file('local.properties')
+if (localFile.exists()) localFile.withInputStream { local.load(it) }
+
 android {
     namespace 'kr.ac.kookmin.seatforecast.accountdemo'
     compileSdk 35
@@ -19,8 +23,10 @@ android {
         versionCode 1
         versionName '0.1'
         buildConfigField 'boolean', 'USE_FIREBASE_EMULATOR', String.valueOf(!hasGoogleServices)
-        // 예측 서버 주소 (에뮬레이터에서 10.0.2.2 = 내 컴퓨터)
-        buildConfigField 'String', 'SERVER_BASE_URL', '"http://10.0.2.2:8000/"'
+        // 예측 서버 주소 — 환경 변수 또는 local.properties 의 SERVER_BASE_URL (B 시연 앱과 같음),
+        // 없으면 에뮬레이터에서 내 컴퓨터(10.0.2.2). 팀 서버: http://52.65.2.202:8000/
+        buildConfigField 'String', 'SERVER_BASE_URL', '"' + providers.environmentVariable('SERVER_BASE_URL')
+                .getOrElse(local.getProperty('SERVER_BASE_URL', 'http://10.0.2.2:8000/')) + '"'
     }
 
     buildFeatures {
