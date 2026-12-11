@@ -56,6 +56,7 @@ public final class MapActivity extends Activity {
     private boolean alternativeSelected;
     /** 출발지 · 도착지 모드에서 고른 순위 (RouteData.top() 순서, 0 = 1순위) */
     private int tripSelected = -1;
+    private boolean detailsExpanded;
     private boolean sheetCollapsed;
     private MapOverlay overlay;
     private DevicePosition position;
@@ -92,8 +93,18 @@ public final class MapActivity extends Activity {
             comparing = state.getBoolean("comparing", true);
             alternativeSelected = state.getBoolean("alternative");
             tripSelected = state.getInt("trip_selected", -1);
+            detailsExpanded = state.getBoolean("map_details");
             sheetCollapsed = state.getBoolean("sheet_collapsed");
         }
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, oright, ob) -> {
+            View scroll = findViewById(R.id.map_sheet_scroll);
+            int height = Math.round((b - t) * 0.42f);
+            if (height > 0 && scroll.getLayoutParams().height != height) {
+                android.view.ViewGroup.LayoutParams lp = scroll.getLayoutParams();
+                lp.height = height;
+                scroll.setLayoutParams(lp);
+            }
+        });
         setupSheet();
         readTrip();
         showTripTitle();
@@ -285,6 +296,7 @@ public final class MapActivity extends Activity {
                         if (mapView != null) {
                             mapView.setFinishManually(true);
                             readyMap = map;
+                            MapZoom.attach(container, map);
                             if (routeData != null) showExample(map);
                             else if (tripTo == null) mapMessage.setVisibility(View.GONE);
                         }
@@ -299,7 +311,7 @@ public final class MapActivity extends Activity {
     private void showExample(KakaoMap map) {
         try {
             MapExample example = MapExample.load(routeData.geo);
-            overlay = new MapOverlay(map, getResources().getDisplayMetrics().density, example);
+            overlay = new MapOverlay(map, getResources().getDisplayMetrics().density, example, routeData.trip);
             chips.removeAllViews();
             if (routeData.trip) buildTripChips();
             else buildRouteChips(example);
@@ -324,9 +336,10 @@ public final class MapActivity extends Activity {
     private void buildTripChips() {
         List<JSONObject> top = routeData.top();
         if (tripSelected < 0 || tripSelected >= top.size()) tripSelected = 0;
+        if (!top.isEmpty()) selectedNumber = top.get(tripSelected).optString("route");
         for (int i = 0; i < top.size(); i++) {
             final int index = i;
-            Chip chip = ui.choiceChip((i + 1) + "순위 · " + RouteUi.routeName(top.get(i)));
+            Chip chip = ui.choiceChip((routeData.ranking.indexOf(top.get(i)) + 1) + "순위 · " + RouteUi.routeName(top.get(i)));
             chip.setId(View.generateViewId());
             chips.addView(chip);
             chip.setChecked(i == tripSelected);
@@ -335,10 +348,14 @@ public final class MapActivity extends Activity {
     }
 
     private void selectTrip(int index) {
+        if (index != tripSelected) detailsExpanded = false;
         tripSelected = index;
+        selectedNumber = routeData.top().get(index).optString("route");
         for (int i = 0; i < chips.getChildCount(); i++) ((Chip) chips.getChildAt(i)).setChecked(i == index);
         if (overlay != null) overlay.showTrip(routeData, index, true);
         renderComparison();
+        android.widget.ScrollView scroll = findViewById(R.id.map_sheet_scroll);
+        scroll.scrollTo(0, 0);
     }
 
     /** 예전 모드: 노선 번호 칩 */
@@ -426,10 +443,111 @@ public final class MapActivity extends Activity {
             return;
         }
         int chosen = Math.max(0, Math.min(tripSelected, top.size() - 1));
-        for (int i = 0; i < top.size(); i++) {
-            String label = (i + 1) + "순위" + (i == 0 ? " · 추천" : "");
-            panel.addView(optionCard(top.get(i), label, i == 0, i == chosen, i));
+        JSONObject option = top.get(chosen);
+        List<RouteData.StopPlace> stops = routeData.stopsFor(option);
+        JSONObject firstStop = option.optJSONObject("stop");
+        String boarding = firstStop == null ? "정류장 미확인" : firstStop.optString("name", "정류장 미확인");
+        LinearLayout current = ui.column();
+        current.setPadding(ui.dp(14), ui.dp(10), ui.dp(14), ui.dp(10));
+        ui.card(current, true);
+        current.setSelected(true);
+        panel.addView(current);
+        current.addView(ui.text("현재 선택 · " + tripRankLabel(option), 13, RouteUi.RED, true));
+        LinearLayout title = ui.row();
+        title.addView(ui.text(RouteUi.routeName(option), 20, RouteUi.INK, true),
+                new LinearLayout.LayoutParams(0, -2, 1));
+        title.addView(ui.pill(RouteUi.probability(option), RouteUi.probabilityLevel(option)));
+        current.addView(title);
+        LinearLayout boardingRow = ui.row();
+        boardingRow.addView(ui.text(boarding + " 승차", 15, RouteUi.BODY, true), new LinearLayout.LayoutParams(0, -2, 1));
+        boolean hasBoarding = !stops.isEmpty() && stops.get(0).role().equals("첫 승차");
+        if (hasBoarding) boardingRow.addView(ui.secondaryButton("위치 보기", v -> focusStop(stops.get(0))));
+        current.addView(boardingRow);
+        current.addView(ui.text(arrivalText(option) + " · " + boardingWalkText(option), 13, RouteUi.MUTED, false));
+        if (!hasBoarding) current.addView(ui.text("승차 정류장 좌표가 없습니다.", 12, RouteUi.MUTED, false));
+        JSONObject usual = routeData.baseline;
+        if (usual != null) {
+            LinearLayout.LayoutParams actionParams = new LinearLayout.LayoutParams(-1, -2);
+            actionParams.topMargin = ui.dp(8);
+            panel.addView(ui.primaryButton("서울 하차 후 국민대 경로 비교", () -> startActivity(
+                    RouteChoicesActivity.newIntent(this, selectedNumber, routeFrom, tripTo).putExtra("seoul_choices", true))), actionParams);
         }
+        LinearLayout details = ui.column();
+        String detailLabel = "정류장·도보 상세";
+        android.widget.Button toggle = ui.secondaryButton(detailLabel, v -> {
+            detailsExpanded = !detailsExpanded;
+            details.setVisibility(detailsExpanded ? View.VISIBLE : View.GONE);
+            ((android.widget.Button) v).setText(detailLabel + (detailsExpanded ? " 접기" : " 보기"));
+        });
+        toggle.setText(detailLabel + (detailsExpanded ? " 접기" : " 보기"));
+        panel.addView(toggle);
+        panel.addView(details);
+        details.setVisibility(detailsExpanded ? View.VISIBLE : View.GONE);
+        String summary = option.optString("summary");
+        if (!summary.isEmpty()) details.addView(ui.text(summary, 13, RouteUi.BODY, false));
+        for (RouteData.StopPlace stop : stops) {
+            if (stop.role().equals("첫 승차")) continue;
+            details.addView(ui.secondaryButton(stop.label() + " 위치", v -> focusStop(stop)));
+        }
+        if (hasBoarding) {
+            RouteData.StopPlace first = stops.get(0);
+            details.addView(ui.secondaryButton("승차장 길찾기", v -> {
+                Uri uri = Uri.parse("https://map.kakao.com/link/to/" + Uri.encode(first.name()) + ","
+                        + first.point().lat() + "," + first.point().lon());
+                try { startActivity(new Intent(Intent.ACTION_VIEW, uri)); }
+                catch (android.content.ActivityNotFoundException e) {
+                    android.widget.Toast.makeText(this, "길찾기를 열 앱이 없습니다.", android.widget.Toast.LENGTH_SHORT).show();
+                }
+            }));
+        }
+        RouteData.Feature line = routeData.lineFor(option);
+        if (line != null) {
+            for (RouteData.MapPart part : routeData.mapParts(line)) {
+                if (!part.walk()) continue;
+                String name = "arrival_walk".equals(part.kind()) ? "도착 도보"
+                        : "boarding_walk".equals(part.kind()) ? "승차 도보" : "환승 도보";
+                int metres = (int) Math.round(RoadSnap.length(part.points()) * 1000);
+                details.addView(ui.secondaryButton(name + " " + metres + "m"
+                        + (part.minutes() >= 0 ? " · " + part.minutes() + "분" : ""), v -> {
+                    setSheetCollapsed(true, false);
+                    findViewById(R.id.map_root).post(() -> { if (overlay != null) overlay.focusWalk(part); });
+                }));
+            }
+        }
+        List<RouteData.Feature> vehicles = routeData.vehicles(option.optString("route"));
+        if (vehicles.isEmpty()) details.addView(ui.text("현재 표시할 버스 위치 정보가 없습니다.", 12, RouteUi.MUTED, false));
+        for (RouteData.Feature bus : vehicles) details.addView(ui.text(RouteData.vehicleLabel(bus)
+                + " · " + bus.value("station") + " 부근", 13, RouteUi.BODY, false));
+        if (top.size() > 1) {
+            TextView heading = ui.text("다른 경로", 15, RouteUi.INK, true);
+            heading.setPadding(0, ui.dp(14), 0, 0);
+            panel.addView(heading);
+            JSONObject best = top.get(0);
+            if (usual != null && best != usual && !usual.isNull("total_min") && !best.isNull("total_min")) {
+                int gap = usual.optInt("total_min") - best.optInt("total_min");
+                String difference = gap == 0 ? "소요시간 같음"
+                        : (gap > 0 ? "추천 경로 " : "원래 경로 ") + Math.abs(gap) + "분 단축";
+                panel.addView(ui.text("원래 " + RouteUi.routeName(usual) + " " + usual.optInt("total_min")
+                        + "분 · 추천 1순위 " + RouteUi.routeName(best) + " " + best.optInt("total_min") + "분 · " + difference,
+                        13, RouteUi.MUTED, false));
+            }
+            for (int i = 0; i < top.size(); i++) {
+                if (i == chosen) continue;
+                JSONObject other = top.get(i);
+                panel.addView(optionCard(other, tripRankLabel(other), false, false, i));
+            }
+        }
+    }
+
+    private String tripRankLabel(JSONObject option) {
+        int rank = routeData.ranking.indexOf(option) + 1;
+        String label = rank == 1 ? "추천 1순위" : rank + "순위";
+        return option == routeData.baseline ? label + " · 원래 경로" : label;
+    }
+
+    private void focusStop(RouteData.StopPlace stop) {
+        setSheetCollapsed(true, false);
+        findViewById(R.id.map_root).post(() -> { if (overlay != null) overlay.focusStop(stop); });
     }
 
     /** 범례 — 고른 순위에 서버가 준 선이 없으면 그렇다고 알림 */
@@ -438,7 +556,20 @@ public final class MapActivity extends Activity {
         JSONObject chosen = top.isEmpty() ? null : top.get(Math.max(0, Math.min(tripSelected, top.size() - 1)));
         if (chosen != null && routeData.lineFor(chosen) == null)
             return "이 경로는 지도 선 정보가 없어 탈 정류장만 표시해요 · 칩을 눌러 다른 순위를 볼 수 있어요";
-        return "빨강 굵은 선은 고른 순위, 회색은 다른 순위 · 칩을 눌러 바꿔 보세요";
+        if (chosen != null && !routeData.lineFor(chosen).p().optBoolean("exact"))
+            return "빨강은 선택 경로, 회색은 다른 후보 · 일부 구간은 정류장 좌표 기준입니다.";
+        return "빨강은 선택 경로, 파랑은 도보, 회색은 다른 후보입니다.";
+    }
+
+    private static String arrivalText(JSONObject option) {
+        return option.isNull("arrive_at") ? "도착 정보 없음" : option.optString("arrive_at") + " 도착 예상";
+    }
+
+    private String boardingWalkText(JSONObject option) {
+        RouteData.Feature walk = routeData.boardingWalk(option);
+        int minutes = walk == null ? -1 : walk.p().optInt("minutes", -1);
+        return minutes >= 0 ? "보행 경로 " + minutes + "분" : option.isNull("walk_min")
+                ? "도보 시간 미확인" : "도보 예상 " + option.optInt("walk_min") + "분";
     }
 
     /** 경로 비교 카드 — B 대안 카드와 같은 모양 (노선 칩 · 추천 태그 · 확률 알약 · 도착) */
@@ -451,7 +582,7 @@ public final class MapActivity extends Activity {
         card.setLayoutParams(params);
 
         LinearLayout top = ui.row();
-        TextView route = ui.routeChip(RouteUi.routeName(option));
+        TextView route = ui.text(RouteUi.routeName(option), 15, RouteUi.INK, true);
         top.addView(route);
         TextView tag = ui.text(label, 13, alternative ? RouteUi.RED : RouteUi.MUTED, true);
         LinearLayout.LayoutParams tagParams = new LinearLayout.LayoutParams(0, -2, 1);
@@ -460,13 +591,13 @@ public final class MapActivity extends Activity {
         top.addView(ui.pill(RouteUi.probability(option), RouteUi.probabilityLevel(option)));
         card.addView(top);
 
-        String arrival = option.isNull("arrive_at") ? "도착 정보 없음" : option.optString("arrive_at") + " 도착 예상";
+        String arrival = arrivalText(option);
         TextView arrive = ui.text(arrival, 16, RouteUi.INK, true);
         arrive.setPadding(0, ui.dp(8), 0, ui.dp(2));
         card.addView(arrive);
         JSONObject stop = option.optJSONObject("stop");
         String stopName = stop == null ? "정류장 정보 없음" : stop.optString("name");   // 서버 이름 그대로
-        card.addView(ui.text(stopName + " · 도보 " + option.optInt("walk_min") + "분", 13, RouteUi.BODY, false));
+        card.addView(ui.text(stopName + " · " + boardingWalkText(option), 13, RouteUi.BODY, false));
         String summary = option.optString("summary", "");
         if (!summary.isEmpty()) {
             TextView line = ui.text(summary, 12, RouteUi.MUTED, false);
@@ -522,7 +653,7 @@ public final class MapActivity extends Activity {
         sheetCollapsed = collapsed;
         // 애니메이션 없이 한 번에 — TransitionManager 로 크기를 조금씩 바꾸면 카카오 지도(GL SurfaceView)가
         // 수십 번 다시 만들어지다 멈추고 늘어난 부분이 검게 남음 (SM-S908N 에서 확인)
-        findViewById(R.id.map_sheet_body).setVisibility(collapsed ? View.GONE : View.VISIBLE);
+        findViewById(R.id.map_sheet_scroll).setVisibility(collapsed ? View.GONE : View.VISIBLE);
         findViewById(R.id.map_sheet_toggle).setRotation(collapsed ? 180f : 0f);
         findViewById(R.id.map_sheet_header).setContentDescription(
                 getString(collapsed ? R.string.map_sheet_expand : R.string.map_sheet_collapse));
@@ -538,6 +669,7 @@ public final class MapActivity extends Activity {
         state.putBoolean("comparing", comparing);
         state.putBoolean("alternative", alternativeSelected);
         state.putInt("trip_selected", tripSelected);
+        state.putBoolean("map_details", detailsExpanded);
         state.putBoolean("sheet_collapsed", sheetCollapsed);
     }
 

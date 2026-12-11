@@ -9,6 +9,7 @@ import android.net.Uri;
  */
 public final class MapServer {
     private static volatile String baseUrl;
+    private static volatile String geometryBaseUrl;
     private static volatile Place lastFrom;
     private static volatile Place lastTo;
 
@@ -46,12 +47,18 @@ public final class MapServer {
     }
 
     /** 서버 주소 + path + from_* · to_* (docs/api.md '출발지 · 도착지 모드') */
+    public static void setGeometryBaseUrl(String url) {
+        geometryBaseUrl = url == null || url.trim().isEmpty() ? null : (url.endsWith("/") ? url : url + "/");
+    }
+
     static String url(String path, Place from, Place to) {
-        return url(baseUrl, path, from, to);
+        boolean geometry = "api/v1/map".equals(path) || ("api/v1/route-choices".equals(path) && from == null && to == null);
+        String base = geometry && geometryBaseUrl != null ? geometryBaseUrl : baseUrl;
+        return url(base, path, from, to);
     }
 
     static String url(String base, String path, Place from, Place to) {
-        return base + path + "?" + query(from, to);
+        return from == null && to == null ? base + path : base + path + "?" + query(from, to);
     }
 
     /** from_lat=…&from_lng=…&from_name=…&to_lat=…&to_lng=…&to_name=… (이름은 URL 인코딩, 좌표는 점 소수) */
