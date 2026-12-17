@@ -53,6 +53,15 @@
 
 응답은 ②③④⑤⑥ 의 기존 형식을 그대로 쓰고 아래만 더합니다. 예시: [trip_recommendations.json](examples/trip_recommendations.json) · [trip_alternatives.json](examples/trip_alternatives.json) · [trip_map.geojson](examples/trip_map.geojson) (가짜 ODsay 응답으로 만든 예시)
 
+지도 응답에서 `transfer.walk_split`(properties)은 서울에서 갈아탈 차의 첫 좌표 인덱스입니다. 있으면 이 인덱스 앞뒤의 대중교통 선을 나눠 그립니다. `kind=transfer_walk`는 두 정류장 사이, `kind=arrival_walk`는 마지막 하차 지점에서 목적지까지의 TMAP 보행선입니다. 각 선은 `route`와 `summary`가 모두 같은 후보에 속하며, 보행 좌표를 조회할 수 없는 경우 생략합니다.
+
+지도 응답의 `boarding_walk`는 검색 출발지에서 후보 승차 정류장까지의 TMAP 보행 경로입니다. `stop_id`로 정류장과 연결하고 `minutes`로 해당 보행 경로의 소요시간을 표시합니다. 출발지와 승차장이 같거나 보행선을 조회하지 못하면 생략합니다. 추천 응답의 `walk_min`은 순위 계산에 사용한 값이어서 보행 경로 조회 시각이나 방식에 따라 차이가 날 수 있습니다.
+
+`bus`의 좌표는 GBIS가 마지막으로 보고한 노선 정류장의 위치입니다. `station`과 `remain_seat`로 정류장 부근과 잔여석을 표시합니다. 잔여석 0은 만석이고, 음수와 누락은 미확인입니다. 지원 광역 노선에 차량 보고가 없으면 빈 상태로 표시합니다.
+
+좌표 쿼리 없이 호출한 `/api/v1/route-choices`는 광역버스별 서울 하차 후 선택지를 돌려줍니다. 하차 정류장 이름과 GBIS 정류장 순번이 일치하면 각 `choice.alight_location`에 `[경도, 위도]`를 제공합니다. 각 선택지의 `sections`는 하차 직후부터 국민대까지 순서대로 이어지는 구간 배열입니다. 필드는 `mode`(walk/bus/subway), `from`, `to`, `points`(경도·위도), `source`와 승차 구간의 `line`입니다. 같은 역 지하철 환승은 두 노선의 승하차역으로 나타냅니다. 완전한 선을 확인하지 못한 경우 이 필드를 생략하며, 이전 앱의 응답 형식도 유지합니다. [경로 좌표 출처](../data_map/README.md)
+
+
 | 필드 | 설명 |
 |---|---|
 | `origin`, `destination` | `{name, lat, lng}` — 요청한 출발지 · 도착지 |

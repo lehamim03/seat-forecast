@@ -116,7 +116,7 @@ final class RoadSnap {
         new Thread(() -> {
             boolean changed = false;
             for (RouteData.Feature f : lines) {
-                if (data.road.containsKey(f)) continue;
+                if (data.road.containsKey(f) || f.p().has("walk_split")) continue;
                 try {
                     // 실제 노선 선(exact): 도로 매칭으로 10~20m 어긋난 점만 도로 위로 / 정류장만 이은 선: 경로 찾기 + 검사
                     data.road.put(f, f.p().optBoolean("exact") ? snap.match(f.pts()) : snap.snap(f.pts()));
