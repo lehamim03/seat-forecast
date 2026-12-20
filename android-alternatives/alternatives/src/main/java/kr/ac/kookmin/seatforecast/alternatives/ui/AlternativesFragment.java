@@ -196,6 +196,7 @@ public class AlternativesFragment extends Fragment {
     public void onStart() {
         super.onStart();
         started = true;
+        if (isHidden()) return;   // 다른 탭에 있는 동안 앱으로 돌아옴 — 이 탭이 보일 때 onHiddenChanged 에서
         // 처음 열 때, 그리고 로그인 화면에서 돌아왔을 때
         if (!loaded) reload();
         else scheduleNext();   // 다른 화면에 갔다 온 동안 1분이 지났으면 바로 갱신
@@ -206,6 +207,21 @@ public class AlternativesFragment extends Fragment {
         started = false;
         main.removeCallbacks(tick);   // 안 보이는 동안은 갱신하지 않음
         super.onStop();
+    }
+
+    /**
+     * 팀 앱은 탭을 hide/show 로 바꿔서, 다른 탭에 있어도 이 화면은 onStop 되지 않음 —
+     * 숨겨진 동안 1분 자동 갱신(GPS · 서버 요청)을 멈추고, 다시 보이면 onStart 와 같이 이어 감.
+     */
+    @Override
+    public void onHiddenChanged(boolean hidden) {
+        super.onHiddenChanged(hidden);
+        if (hidden) {
+            main.removeCallbacks(tick);
+        } else if (started) {
+            if (!loaded) reload();
+            else scheduleNext();
+        }
     }
 
     @Override
@@ -405,13 +421,13 @@ public class AlternativesFragment extends Fragment {
     }
 
     private void autoRefresh() {
-        if (!started || getView() == null) return;
+        if (!started || isHidden() || getView() == null) return;
         reload();
     }
 
     private void scheduleNext() {
         main.removeCallbacks(tick);
-        if (!started) return;
+        if (!started || isHidden()) return;   // 숨겨진 탭은 다시 보일 때 onHiddenChanged 에서 이어 감
         long delay = AltFormat.nextRefreshDelay(lastAttemptAt, SystemClock.elapsedRealtime(),
                 AltFormat.refreshInterval(replayAt, Alternatives.refreshIntervalMs()));
         if (delay >= 0) main.postDelayed(tick, delay);

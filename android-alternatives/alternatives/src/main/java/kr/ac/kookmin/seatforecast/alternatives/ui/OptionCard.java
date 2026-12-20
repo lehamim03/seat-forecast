@@ -44,7 +44,8 @@ final class OptionCard {
         v.findViewById(R.id.alt_option_tag).setVisibility(recommended ? View.VISIBLE : View.GONE);
 
         TextView badge = v.findViewById(R.id.alt_option_badge);
-        AltFormat.Level level = AltFormat.level(o.boardProb);
+        double prob = AltFormat.cardProb(o);   // 14주차: '첫 차 보내고 다음 차'면 다음 차 확률
+        AltFormat.Level level = AltFormat.level(prob);
         switch (AltFormat.probLabel(o)) {
             case STANDING:   // seat_limited=false
                 badge.setText(R.string.alt_standing);
@@ -57,7 +58,7 @@ final class OptionCard {
                 badge.setTextColor(color(c, R.color.alt_muted));
                 break;
             default:
-                badge.setText(AltFormat.percent(o.boardProb));
+                badge.setText(AltFormat.percent(prob));
                 badge.setBackgroundResource(AltStyle.pill(level));
                 badge.setTextColor(color(c, AltStyle.color(level)));
         }

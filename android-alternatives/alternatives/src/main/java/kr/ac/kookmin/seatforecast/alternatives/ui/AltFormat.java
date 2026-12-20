@@ -196,14 +196,39 @@ final class AltFormat {
     static List<BusRow> busRows(Option o) {
         List<BusRow> rows = new ArrayList<>();
         if (o.buses == null) return rows;
-        boolean foundReachable = false;
+        // '탈 차' = 실제로 탈 차: '첫 차 보내고 다음 차'면 그 다음 차, 아니면 걸어가서 탈 수 있는 첫 차 (14주차)
+        Bus target = rideBus(o);
         for (Bus b : o.buses) {
             if (b == null) continue;
-            boolean first = b.reachable && !foundReachable;
-            if (b.reachable) foundReachable = true;
-            rows.add(new BusRow(b, !b.reachable, first, seats(b), level(b.boardProb)));
+            rows.add(new BusRow(b, !b.reachable, b == target, seats(b), level(b.boardProb)));
         }
         return rows;
+    }
+
+    /**
+     * 14주차 만석 상황: 이 카드대로 하면 실제로 탈 차 — ① 기다리기에서 첫 차가 만석(빨강)이고 다음 차가 탈 만하면
+     * 그 다음 차 ({@link #nextBetterBus}), 아니면 걸어가서 탈 수 있는 첫 차. 없으면 null.
+     */
+    @Nullable
+    static Bus rideBus(Option o) {
+        if (Option.KIND_WAIT.equals(o.kind)) {
+            Bus next = nextBetterBus(o);
+            if (next != null) return next;
+        }
+        return firstReachable(o);
+    }
+
+    /**
+     * 14주차 만석 상황: 카드 오른쪽 위 확률 — '첫 차 보내고 다음 차 타기'를 권하는 ① 기다리기 카드는
+     * 서버 {@code board_prob}(첫 차 기준) 대신 실제로 탈 다음 차의 확률. 그 밖에는 서버 값 그대로.
+     * (재생 검증에서 '첫 차 보내고 다음 차 · 약 41석' 카드에 첫 차 12% 가 보여 내용과 숫자가 어긋났음)
+     */
+    static double cardProb(Option o) {
+        if (Option.KIND_WAIT.equals(o.kind)) {
+            Bus next = nextBetterBus(o);
+            if (next != null) return next.boardProb;
+        }
+        return o.boardProb;
     }
 
     /**

@@ -128,6 +128,7 @@ public class FeedbackActivity extends AppCompatActivity {
         feedback.submit(request, new Callback<FeedbackRepository.SubmitResult>() {
             @Override
             public void onSuccess(FeedbackRepository.SubmitResult result) {
+                if (isFinishing() || isDestroyed()) return;   // 보내는 동안 뒤로 감 — 닫힌 화면에 대화상자를 띄우면 앱이 꺼짐
                 setLoading(false);
                 if (result.localOnlyMessage != null) {
                     // 서버에 못 보냄 — 현장 시험 중이면 놓치지 않게 대화상자로 알림
@@ -149,6 +150,7 @@ public class FeedbackActivity extends AppCompatActivity {
 
             @Override
             public void onError(String message) {
+                if (isFinishing() || isDestroyed()) return;
                 setLoading(false);
                 Snackbar.make(boardedButton, message, Snackbar.LENGTH_LONG).show();
             }

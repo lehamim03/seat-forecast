@@ -9,3 +9,7 @@ captures/
 # Firebase 설정 파일은 각자 Firebase 콘솔에서 받기 (저장소에 올리지 않음)
 google-services.json
 firebase/*.log
+
+# 저장소 최상위 .gitignore 의 'feedback/'(서버 피드백 기록 폴더)가 D 의 자바 패키지 account/feedback/ 까지 막아
+# 11/26 GuestFeedbackSender.java 가 커밋에서 빠졌음 — 이 모듈 안에서는 다시 포함 (14주차)
+!feedback/
