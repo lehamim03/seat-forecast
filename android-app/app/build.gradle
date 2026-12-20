@@ -37,6 +37,7 @@ android {
         // 환경 변수 또는 local.properties 의 SERVER_BASE_URL 이 우선 (에뮬레이터 → 내 컴퓨터: http://10.0.2.2:8000/)
         buildConfigField 'String', 'SERVER_BASE_URL', '"' + providers.environmentVariable('SERVER_BASE_URL')
                 .getOrElse(local.getProperty('SERVER_BASE_URL', 'http://52.65.2.202:8000/')) + '"'
+        buildConfigField 'String', 'DEBUG_MAP_BASE_URL', '"' + local.getProperty('DEBUG_MAP_BASE_URL', '') + '"'
         // C 지도: 카카오 네이티브 앱 키 (환경 변수 또는 local.properties, 저장소에 올리지 않음)
         resValue 'string', 'map_native_key', kakaoKey
         // C 지도: 경로 선을 도로 모양으로 (TMAP 경유지 길찾기) — 없으면 정류장 직선 (저장소에 올리지 않음)

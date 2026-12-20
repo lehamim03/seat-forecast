@@ -3,6 +3,7 @@ package kr.ac.kookmin.seatforecast.app;
 import android.content.Intent;
 import android.os.Bundle;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.fragment.app.Fragment;
 
@@ -22,6 +23,12 @@ public class MainActivity extends AppCompatActivity {
     private static final String TAG_ALT = "alternatives";
 
     private BottomNavigationView nav;
+    private final OnBackPressedCallback backToHome = new OnBackPressedCallback(false) {
+        @Override
+        public void handleOnBackPressed() {
+            nav.setSelectedItemId(R.id.app_tab_home);
+        }
+    };
     /** 대안 탭을 만들 때의 LastTrip.version */
     private int altTripVersion = -1;
 
@@ -30,6 +37,7 @@ public class MainActivity extends AppCompatActivity {
         super.onCreate(savedInstanceState);
         setContentView(R.layout.app_activity_main);
         nav = findViewById(R.id.app_nav);
+        getOnBackPressedDispatcher().addCallback(this, backToHome);
         nav.setOnItemSelectedListener(item -> {
             int id = item.getItemId();
             if (id == R.id.app_tab_home) {
@@ -48,11 +56,16 @@ public class MainActivity extends AppCompatActivity {
             return false;   // 지도 · 마이는 새 화면이므로 선택 표시는 그대로
         });
         if (savedInstanceState == null) show(TAG_HOME);
-        else altTripVersion = savedInstanceState.getInt("alt_trip_version", -1);
+        else {
+            altTripVersion = savedInstanceState.getInt("alt_trip_version", -1);
+            Fragment alt = getSupportFragmentManager().findFragmentByTag(TAG_ALT);
+            backToHome.setEnabled(alt != null && !alt.isHidden());
+        }
     }
 
     /** 홈 · 대안 탭 — 한 번 만든 화면은 숨겼다 다시 보여 줌 */
     private void show(String tag) {
+        backToHome.setEnabled(TAG_ALT.equals(tag));
         var fm = getSupportFragmentManager();
         var tx = fm.beginTransaction();
         for (Fragment f : fm.getFragments()) tx.hide(f);

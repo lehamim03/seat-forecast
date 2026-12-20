@@ -20,7 +20,7 @@ import com.google.android.material.chip.Chip;
 final class RouteUi {
     static final int INK = 0xff1f2024;
     static final int BODY = 0xff2b2f36;
-    static final int MUTED = 0xff8a8d93;
+    static final int MUTED = 0xff626872;
     static final int RED = 0xffc8102e;
     static final int RED_LIGHT = 0xfffdedee;
     static final int BORDER = 0xffe5e7eb;
@@ -74,23 +74,27 @@ final class RouteUi {
         return button;
     }
 
-    /** 빨간 테두리 버튼 */
-    MaterialButton outlineButton(String label, Runnable action) {
+    MaterialButton secondaryButton(String label, View.OnClickListener action) {
         MaterialButton button = new MaterialButton(activity, null,
                 com.google.android.material.R.attr.materialButtonOutlinedStyle);
         button.setText(label);
-        button.setCornerRadius(dp(10));
+        button.setTextSize(14);
+        button.setAllCaps(false);
+        button.setLetterSpacing(0);
         button.setMinHeight(dp(48));
-        button.setInsetTop(0);
-        button.setInsetBottom(0);
-        button.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        button.setTextColor(RED);
-        button.setStrokeColor(ColorStateList.valueOf(RED));
-        button.setOnClickListener(v -> action.run());
+        button.setMinimumWidth(0);
+        button.setMinWidth(0);
+        button.setPadding(dp(12), 0, dp(12), 0);
+        button.setStrokeWidth(0);
+        button.setCornerRadius(dp(12));
+        button.setInsetTop(dp(3));
+        button.setInsetBottom(dp(3));
+        button.setBackgroundTintList(ColorStateList.valueOf(BACKGROUND));
+        button.setTextColor(BODY);
+        button.setOnClickListener(action);
         return button;
     }
 
-    /** 고르는 칩 — 선택되면 연한 빨강 바탕 · 빨간 글씨 · 빨간 테두리 */
     Chip choiceChip(String label) {
         Chip chip = new Chip(activity);
         chip.setText(label);
@@ -98,20 +102,11 @@ final class RouteUi {
         chip.setCheckedIconVisible(false);
         chip.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         int[][] states = {{android.R.attr.state_checked}, {}};
-        chip.setChipBackgroundColor(new ColorStateList(states, new int[]{RED_LIGHT, SURFACE}));
-        chip.setChipStrokeColor(new ColorStateList(states, new int[]{RED, BORDER}));
-        chip.setChipStrokeWidth(dp(1));
+        chip.setChipBackgroundColor(new ColorStateList(states, new int[]{RED_LIGHT, BACKGROUND}));
+        chip.setChipStrokeWidth(0);
         chip.setTextColor(new ColorStateList(states, new int[]{RED, BODY}));
         chip.setEnsureMinTouchTargetSize(true);
         return chip;
-    }
-
-    /** 노선 번호 칩 (빨강 · 흰 글씨, A 홈 HomeRouteChip 과 같음) */
-    TextView routeChip(String route) {
-        TextView view = text(route, 12, SURFACE, true);
-        view.setPadding(dp(6), dp(1), dp(6), dp(1));
-        view.setBackground(background(RED, 0, 5));
-        return view;
     }
 
     /** 상태 · 확률 알약 */
@@ -127,16 +122,6 @@ final class RouteUi {
         view.setTextColor(color(level));
         view.setBackground(background(bg(level), 0, 999));
         view.setVisibility(View.VISIBLE);
-    }
-
-    /** 작은 태그 (경로 목록의 1 · 추천 · 최단시간 …) */
-    void badge(LinearLayout parent, String label, int color) {
-        TextView view = text(label, 11, color, true);
-        view.setPadding(dp(8), dp(3), dp(8), dp(3));
-        view.setBackground(background(tint(color), 0, 999));
-        LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-2, -2);
-        params.setMargins(0, 0, dp(6), 0);
-        parent.addView(view, params);
     }
 
     /** 경로 카드 바탕 — 흰 바탕 모서리 16dp, 선택이면 빨간 테두리 1.5dp (B 추천 카드와 같음) */
@@ -168,15 +153,6 @@ final class RouteUi {
             case LOW: return 0xfffbe9ec;
             default: return 0xffeeeff1;
         }
-    }
-
-    /** 색을 12% 만 남긴 연한 바탕 */
-    static int tint(int color) {
-        int r = (color >> 16) & 0xff, g = (color >> 8) & 0xff, b = color & 0xff;
-        r = 255 - (255 - r) * 12 / 100;
-        g = 255 - (255 - g) * 12 / 100;
-        b = 255 - (255 - b) * 12 / 100;
-        return 0xff000000 | (r << 16) | (g << 8) | b;
     }
 
     static void insets(Activity activity, View root) {

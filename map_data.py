@@ -41,9 +41,9 @@ def stop_xy():
     return xy
 
 
-def walk_path(a, b):
+def walk_path(a, b, *, timeout=15):
     """TMAP 보행자 경로 → 좌표 목록과 시간(분)."""
-    res = requests.post("https://apis.openapi.sk.com/tmap/routes/pedestrian?version=1", timeout=15,
+    res = requests.post("https://apis.openapi.sk.com/tmap/routes/pedestrian?version=1", timeout=timeout,
                         headers={"appKey": api_key.TMAP_KEY},
                         json={"startX": a[0], "startY": a[1], "endX": b[0], "endY": b[1],
                               "startName": "start", "endName": "end"}).json()
@@ -76,6 +76,31 @@ def transfer_shapes(route, now=None):
     return out
 
 
+def bus_features(route):
+    """GBIS가 마지막으로 보고한 정류장 부근의 차량과 잔여석."""
+    cfg = ROUTES[route]
+    response = requests.get("https://apis.data.go.kr/6410000/buslocationservice/v2/getBusLocationListv2",
+                            params={"serviceKey": SERVICE_KEY, "routeId": cfg["route_id"], "format": "json"}, timeout=4)
+    response.raise_for_status()
+    body = response.json()["response"].get("msgBody") or {}
+    items = body.get("busLocationList") or []
+    if not items:
+        return []
+    stations = transit.route_stations(cfg["route_id"])
+    last = transit.alight_seq(route)
+    vehicles = []
+    for bus in items if isinstance(items, list) else [items]:
+        try:
+            seq = int(bus["stationSeq"])
+        except (ValueError, KeyError, TypeError):
+            continue
+        if seq in stations and seq <= last:
+            stop = stations[seq]
+            vehicles.append(feature("bus", "Point", [stop["x"], stop["y"]], route=route, plate=bus.get("plateNo"),
+                                    seq=seq, station=stop["name"], remain_seat=bus.get("remainSeatCnt"), color=ROUTE_COLORS[route]))
+    return vehicles
+
+
 def build(live=True):
     feats = []
     xy = stop_xy()
@@ -102,18 +127,11 @@ def build(live=True):
 
     if live:
         # 지금 다가오는 버스 (후보 정류장보다 앞에 있는 차량)
-        for route, cfg in ROUTES.items():
-            st = transit.route_stations(cfg["route_id"])
-            res = requests.get("https://apis.data.go.kr/6410000/buslocationservice/v2/getBusLocationListv2",
-                               params={"serviceKey": SERVICE_KEY, "routeId": cfg["route_id"], "format": "json"},
-                               timeout=10).json()["response"]
-            items = (res.get("msgBody") or {}).get("busLocationList") or []
-            for b in items if isinstance(items, list) else [items]:
-                seq = int(b["stationSeq"])
-                if seq <= transit.alight_seq(route) and seq in st:
-                    feats.append(feature("bus", "Point", [st[seq]["x"], st[seq]["y"]], route=route,
-                                         plate=b.get("plateNo"), seq=seq, station=st[seq]["name"],
-                                         remain_seat=b.get("remainSeatCnt"), color=ROUTE_COLORS[route]))
+        for route in ROUTES:
+            try:
+                feats.extend(bus_features(route))
+            except (requests.RequestException, KeyError, ValueError, TypeError):
+                print(f"  ! 차량 위치 조회 실패: {route}")
         # 노선 위 돌발상황
         try:
             import incidents

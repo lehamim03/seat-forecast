@@ -25,6 +25,9 @@ import threading
 import time
 import uuid
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
+
+import requests
 
 from fastapi import Depends, FastAPI, Header, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -466,19 +469,19 @@ def cut_line(line, start, end):
 
 def measured_shape(o, legs):
     """실측 추천 선택지의 지도 선: 탈 정류장 → 서울 하차 (노선 정류장 좌표) + 하차 → 국민대 (ODsay loadLane).
-    ([[경도, 위도], …], exact) — 노선 정보가 없으면 ([], False)"""
+    좌표, 실제 노선 여부, 첫 서울 환승 도보가 끝나는 승차 지점의 인덱스"""
     import transit
     cfg = config.ROUTES.get(o["route"])
     if not cfg:
-        return [], False
+        return [], False, None
     try:
         st = transit.route_stations(cfg["route_id"])
     except Exception:
         log.exception("노선 정류장 조회 실패 — %s 선 없음", o["route"])
-        return [], False
+        return [], False, None
     seqs = sorted(st)
     if not seqs:
-        return [], False
+        return [], False, None
     lat, lng = o["stop"].get("lat"), o["stop"].get("lng")
     board = min(seqs, key=lambda q: _km(st[q]["y"], st[q]["x"], lat, lng)) if lat else seqs[0]
     rc = (o.get("route_choices") or [{}])[0]
@@ -488,7 +491,7 @@ def measured_shape(o, legs):
         or next((q for q in seqs if q > board and st[q]["name"] == o.get("alight_stop")), None) \
         or leg.get("seq")
     if not end or end <= board:
-        return [], False
+        return [], False, None
     stops = [[st[q]["x"], st[q]["y"]] for q in seqs if board <= q <= end]
     real = cut_line(route_line(cfg["route_id"]), stops[0], stops[-1])
     line = [list(p) for p in (real or stops)]
@@ -496,10 +499,15 @@ def measured_shape(o, legs):
     ch = next((c for c in choices if c.get("from") == alight and c.get("transfer") == rc.get("summary")), None) \
         or next((c for c in choices if c.get("transfer") == rc.get("summary")), None)
     lanes = lane_lines(ch.get("map_obj") if ch else None)
+    walk_split = None
+    if lanes and lanes[0]:
+        drop, board_next = line[-1], lanes[0][0]
+        if _km(drop[1], drop[0], board_next[1], board_next[0]) > 0.01:
+            walk_split = len(line)
     for ln in lanes:
         line += [list(pt) for pt in ln]
     # exact = 버스 구간이 실제 노선 선이고 서울 구간도 ODsay 실제 선 → 앱이 TMAP(승용차 길)으로 다시 그리지 않음
-    return line, bool(real) and (bool(lanes) or not ch)
+    return line, bool(real) and bool(lanes), walk_split
 
 
 def merged_shapes(ranking, conv, odsay_shapes):
@@ -512,16 +520,20 @@ def merged_shapes(ranking, conv, odsay_shapes):
         legs = {}
     by_summary = {x["summary"]: x for x in odsay_shapes}
     top = ranking[:4]
+    usual = next((o for o in conv if o.get("kind") == "기다리기"), None)
+    if usual is not None and usual not in top:
+        top.append(usual)
     fewest = min(top, key=lambda o: (o["transfers"], o["total_min"])) if top else None
     out = []
     for i, o in enumerate(top):
+        walk_split = None
         if any(o is c for c in conv):
-            (shape, exact), map_obj = measured_shape(o, legs), None
+            (shape, exact, walk_split), map_obj = measured_shape(o, legs), None
         else:
             x = by_summary.get(o["summary"]) or {}
             shape, map_obj, exact = x.get("shape") or [], x.get("map_obj"), False   # 실제 선은 trip_geojson 에서
         tags = (["추천", "최단시간"] if i == 0 else []) + (["최소환승"] if o is fewest else [])
-        out.append({"route": o["route"], "main": i == 0, "map_obj": map_obj, "shape": shape, "tags": tags, "exact": exact,
+        out.append({"route": o["route"], "main": i == 0, "map_obj": map_obj, "shape": shape, "tags": tags, "exact": exact, "walk_split": walk_split,
                     "minutes": o["total_min"], "transfers": o["transfers"], "summary": o["summary"]})
     return out
 
@@ -688,6 +700,29 @@ def incidents_api(home_stop: str = Query(config.MY_STOP), route: str = Query(con
             "alternatives": r["alternatives"], "push": push_for(r)}
 
 
+def add_alight_locations(result):
+    import transit
+    import seoul_paths
+    for group in result["routes"]:
+        choices = group.get("choices", [])
+        if not choices:
+            continue
+        cfg = config.ROUTES.get(group.get("route"))
+        try:
+            stations = transit.route_stations(cfg["route_id"]) if cfg else {}
+        except (requests.RequestException, KeyError, ValueError, TypeError):
+            stations = {}
+        for choice in choices:
+            stop = stations.get(choice.get("seq"))
+            if stop and stop["name"] == choice.get("from"):
+                choice["alight_location"] = [stop["x"], stop["y"]]
+                parts = seoul_paths.sections(choice, [config.DEST_X, config.DEST_Y], trip_walk, lane_lines)
+                if parts:
+                    choice["sections"] = parts
+            choice.pop("map_obj", None)
+    return result
+
+
 @app.get("/api/v1/route-choices")
 def route_choices(t: Trip = Depends(), uid=Depends(current_user)):
     if t.on:
@@ -710,10 +745,10 @@ def route_choices(t: Trip = Depends(), uid=Depends(current_user)):
         now = now_kst()
         with _lock, contextlib.redirect_stdout(io.StringIO()):
             legs = transit.get_legs(now)
-        return {"generated_at": now.strftime("%Y-%m-%dT%H:%M:%S+09:00"),
+        return add_alight_locations({"generated_at": now.strftime("%Y-%m-%dT%H:%M:%S+09:00"),
                 "routes": [{"route": r, "alight_stop": l.get("from"), "minutes_from_seoul_first_stop": l["minutes"],
-                            "choices": [{k: v for k, v in ch.items() if k != "map_obj"} for ch in l.get("choices", [])]}
-                           for r, l in legs.items()]}
+                            "choices": [dict(ch) for ch in l.get("choices", [])]}
+                           for r, l in legs.items()]})
     return kept_fresh(("route-choices", transit_peak_key()), ROUTE_CHOICES_CACHE_SEC, compute)
 
 
@@ -728,6 +763,28 @@ def _round(obj, nd=5):
     return round(obj, nd) if isinstance(obj, float) else obj
 
 
+@lru_cache(maxsize=256)
+def _pedestrian_line(start, end):
+    import map_data
+    points, minutes = map_data.walk_path(start, end, timeout=4)
+    if len(points) < 2 or any(_km(p[1], p[0], ref[1], ref[0]) > 0.05
+                               for p, ref in ((points[0], start), (points[-1], end))):
+        raise ValueError("보행 경로 끝점 불일치")
+    return points, minutes
+
+
+def trip_walk(start, end):
+    # 서울 구간 전체가 누락된 경우 마지막 광역버스 정류장을 목적지까지 도보로 연결하지 않는다.
+    distance = _km(start[1], start[0], end[1], end[0])
+    if not 0.01 < distance <= 1.5:
+        return []
+    try:
+        return _pedestrian_line(tuple(start), tuple(end))[0]
+    except (requests.RequestException, ValueError, KeyError, IndexError, TypeError, AttributeError):
+        log.warning("TMAP 보행 경로를 가져올 수 없어 해당 도보선 생략")
+        return []
+
+
 def trip_geojson(r):
     """출발지 · 도착지 모드 지도 — docs/api.md ④ 의 kind 를 그대로 쓰고 destination 만 더함"""
     def feat(kind, gt, coords, **p):
@@ -737,9 +794,9 @@ def trip_geojson(r):
           feat("destination", "Point", [d["lng"], d["lat"]], name=d["name"])]
     seen = set()
     for s in r["_stops"]:
-        if s["name"] in seen or not s.get("lng"):
+        if s["id"] in seen or not s.get("lng") or not s.get("lat"):
             continue
-        seen.add(s["name"])
+        seen.add(s["id"])
         fs.append(feat("stop", "Point", [s["lng"], s["lat"]], name=s["name"], mobile_no=s.get("mobile_no", ""), stop_id=s["id"]))
     for s in r["_shapes"]:
         shape, exact = s["shape"], bool(s.get("exact"))
@@ -748,14 +805,69 @@ def trip_geojson(r):
             if lanes:
                 shape, exact = [pt for ln in lanes for pt in ln], True
         if len(shape) >= 2:
-            fs.append(feat("transfer", "LineString", [list(p) for p in shape], route=s["route"], main=s["main"],
-                           tags=" · ".join(s["tags"]), minutes=s["minutes"], transfers=s["transfers"], summary=s["summary"],
+            key = {"route": s["route"], "summary": s["summary"]}
+            split = s.get("walk_split")
+            sections = {}
+            if split is not None and 1 < split < len(shape) - 1:
+                sections["walk_split"] = split
+            fs.append(feat("transfer", "LineString", [list(p) for p in shape], **key, **sections, main=s["main"],
+                           tags=" · ".join(s["tags"]), minutes=s["minutes"], transfers=s["transfers"],
                            exact=exact))   # true = 실제 노선 선 (앱이 도로 모양으로 다시 그리지 않음)
     for i in r["incidents"]:
         p = i.get("_point")
         if p:
             fs.append(feat("incident", "Point", [p["x"], p["y"]], type=p["type"], road=p["road"], message=p["message"]))
-    return {"type": "FeatureCollection", "features": fs}
+    add_trip_buses(fs)
+    return add_trip_walks({"type": "FeatureCollection", "features": fs})
+
+
+def add_trip_buses(features):
+    import map_data
+    routes = {f["properties"].get("route") for f in features if f["properties"]["kind"] == "transfer"}
+    for route in sorted(routes.intersection(config.ROUTES)):
+        try:
+            features.extend(cached(("trip-buses", route), 30, lambda: map_data.bus_features(route)))
+        except (requests.RequestException, KeyError, ValueError, TypeError):
+            log.warning("차량 위치 조회 실패: %s", route)
+
+
+def add_trip_walks(geo):
+    """환승 경계와 마지막 하차점에서 실제 보행자 경로를 구한다."""
+    features = geo["features"]
+    destination = next(f["geometry"]["coordinates"] for f in features if f["properties"]["kind"] == "destination")
+    walks = {}
+    extra = []
+    origin = next((f["geometry"]["coordinates"] for f in features if f["properties"]["kind"] == "me"), None)
+    for f in features:
+        p = f["properties"]
+        if p["kind"] == "stop" and origin and p.get("stop_id"):
+            coords = trip_walk(origin, f["geometry"]["coordinates"])
+            if coords:
+                _, minutes = _pedestrian_line(tuple(origin), tuple(f["geometry"]["coordinates"]))
+                extra.append({"type": "Feature", "geometry": {"type": "LineString", "coordinates": _round(coords)},
+                              "properties": {"kind": "boarding_walk", "stop_id": p["stop_id"], "minutes": minutes}})
+        if p["kind"] != "transfer":
+            continue
+        points = f["geometry"]["coordinates"]
+        if len(points) < 2:
+            continue
+        segments = [("arrival_walk", points[-1], destination)]
+        split = p.get("walk_split")
+        if split is not None and 1 < split < len(points) - 1:
+            segments.append(("transfer_walk", points[split - 1], points[split]))
+        for kind, start, end in segments:
+            key = (tuple(start), tuple(end))
+            if key not in walks:
+                walks[key] = trip_walk(*key)
+            if walks[key]:
+                extra.append({"type": "Feature", "geometry": {"type": "LineString", "coordinates": _round(walks[key])},
+                              "properties": {"kind": kind, "route": p["route"], "summary": p["summary"]}})
+    def identity(f):
+        p = f["properties"]
+        return p["kind"], p.get("route"), p.get("summary"), p.get("stop_id")
+
+    supplied = {identity(f) for f in features}
+    return {**geo, "features": features + [f for f in extra if identity(f) not in supplied], "walk_geometry_version": 2}
 
 
 @app.get("/api/v1/map")

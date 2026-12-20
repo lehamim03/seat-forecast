@@ -97,13 +97,25 @@ final class RouteData {
    * 서버 주소가 없으면 (시연 앱) 예시 JSON.
    */
   static void load(Activity a, Place from, Place to, Result<RouteData> ok, Result<Exception> fail) {
+    load(a, from, to, false, ok, fail);
+  }
+
+  static void load(Activity a, Place from, Place to, boolean seoul, Result<RouteData> ok, Result<Exception> fail) {
     Context app = a.getApplicationContext();
     new Thread(() -> {
       RouteData data = null;
       Exception error = null;
       try {
         if (MapServer.isLive()) {
-          data = new RouteData(http(MapServer.url("api/v1/map", from, to)),
+          if (seoul) {
+            JSONObject choices = http(MapServer.url("api/v1/route-choices", null, null)).put("live", true);
+            JSONObject geo = new JSONObject().put("type", "FeatureCollection").put("features", new JSONArray());
+            if (!allChoicesHaveSections(choices)) {
+              try { geo = http(MapServer.url("api/v1/map", null, null)); } catch (java.io.IOException ignored) {}
+              try { addSeoulSegments(geo, http(MapServer.url("api/v1/map", from, to))); } catch (java.io.IOException ignored) {}
+            }
+            data = new RouteData(geo, choices, null);
+          } else data = new RouteData(http(MapServer.url("api/v1/map", from, to)),
               http(MapServer.url("api/v1/route-choices", from, to)).put("live", true),
               http(MapServer.url("api/v1/recommendations", from, to)));
         } else {
@@ -122,6 +134,70 @@ final class RouteData {
     }, "route-data").start();
   }
 
+  // 전체 여정의 검증된 경계 이후 구간만 동일한 서울 하차·환승 조합에 재사용한다.
+  static void addSeoulSegments(JSONObject seoul, JSONObject trip) throws JSONException {
+    JSONArray out = seoul.getJSONArray("features"), source = trip.getJSONArray("features");
+    for (int i = 0; i < source.length(); i++) {
+      JSONObject f = source.getJSONObject(i), p = f.getJSONObject("properties");
+      if (!"transfer".equals(p.optString("kind")) || !p.optBoolean("exact")) continue;
+      JSONArray points = f.getJSONObject("geometry").getJSONArray("coordinates");
+      String[] legs = p.optString("summary").split(" → ", 2);
+      int split = p.optInt("walk_split", -1);
+      if (legs.length != 2 || split < 2 || split > points.length() - 2) continue;
+      int arrow = legs[0].indexOf('→');
+      if (arrow < 0 || !legs[0].endsWith(")")) continue;
+      String key = legs[0].substring(arrow + 1, legs[0].length() - 1) + " 하차 → " + legs[1];
+      boolean exists = false;
+      for (int j = 0; j < out.length(); j++) {
+        JSONObject other = out.getJSONObject(j).getJSONObject("properties");
+        if (p.optString("route").equals(other.optString("route")) && key.equals(other.optString("summary"))) exists = true;
+      }
+      if (exists) continue;
+      for (String section : new String[]{"transfer_walk", "transfer", "arrival_walk"}) {
+        for (int j = 0; j < source.length(); j++) {
+          JSONObject item = source.getJSONObject(j), meta = item.getJSONObject("properties");
+          if (!section.equals(meta.optString("kind")) || !p.optString("route").equals(meta.optString("route"))
+                  || !p.optString("summary").equals(meta.optString("summary"))) continue;
+          JSONObject geometry = item.getJSONObject("geometry");
+          if ("transfer".equals(section)) {
+            JSONArray ride = new JSONArray();
+            for (int n = split; n < points.length(); n++) ride.put(points.get(n));
+            geometry = new JSONObject().put("type","LineString").put("coordinates",ride);
+          }
+          out.put(new JSONObject().put("type","Feature").put("geometry",geometry).put("properties",
+                  new JSONObject().put("kind",section).put("route",p.getString("route")).put("summary",key).put("exact",true)));
+        }
+      }
+    }
+  }
+
+  static boolean allChoicesHaveSections(JSONObject routes) throws JSONException {
+    JSONArray groups = routes.getJSONArray("routes");
+    for (int i = 0; i < groups.length(); i++) {
+      JSONArray choices = groups.getJSONObject(i).getJSONArray("choices");
+      for (int j = 0; j < choices.length(); j++) {
+        JSONArray sections = choices.getJSONObject(j).optJSONArray("sections");
+        if (sections == null || sections.length() == 0) return false;
+      }
+    }
+    return true;
+  }
+
+  record Section(String mode, String start, String end, String line, List<Pt> points) {
+    static List<Section> read(JSONArray sections) throws JSONException {
+      List<Section> result = new ArrayList<>();
+      for (int i = 0; sections != null && i < sections.length(); i++) {
+        JSONObject s = sections.getJSONObject(i);
+        JSONArray coords = s.getJSONArray("points");
+        if (coords.length() < 2) return java.util.Collections.emptyList();
+        List<Pt> points = new ArrayList<>();
+        for (int j = 0; j < coords.length(); j++) points.add(Pt.parse(coords.getJSONArray(j)));
+        result.add(new Section(s.getString("mode"), s.getString("from"), s.getString("to"), s.optString("line"), points));
+      }
+      return result;
+    }
+  }
+
   record Pt(double lon, double lat) {
     static Pt parse(JSONArray a) throws JSONException {
       double x = a.getDouble(0), y = a.getDouble(1);
@@ -137,7 +213,7 @@ final class RouteData {
 
   }
 
-  record Choice(String from, String summary, int minutes, int transfers, int walk, String tags) {
+  record Choice(String from, String summary, int minutes, int transfers, int walk, String tags, Pt alight, List<Section> sections) {
     String key() {
       return from + " 하차 → " + summary;
     }
@@ -155,6 +231,7 @@ final class RouteData {
   String fallback;
   /** route_source=saved_nearby — ODsay 를 못 써서 근처 저장 경로 기준 ("근처 저장 경로 기준" 표시) */
   final boolean savedNearby;
+  final JSONObject baseline;
   /** 도로 모양으로 바꾼 경로 선 (RoadSnap) — 없으면 정류장 직선 */
   final Map<Feature, List<Pt>> road = java.util.Collections.synchronizedMap(new java.util.IdentityHashMap<>());
   final String time;
@@ -199,15 +276,18 @@ final class RouteData {
                 x.getInt("minutes"),
                 x.getInt("transfers"),
                 x.getInt("walk"),
-                String.join(" · ", labels)));
+                String.join(" · ", labels), x.optJSONArray("alight_location") == null
+                    ? null : Pt.parse(x.getJSONArray("alight_location")), Section.read(x.optJSONArray("sections"))));
       }
       if (!list.isEmpty()) choices.put(r.getString("route"), list);
     }
-    JSONArray rank = rec.getJSONArray("ranking");
+    boolean choicesOnly = rec == null;
+    if (choicesOnly) rec = new JSONObject();
+    JSONArray rank = choicesOnly ? new JSONArray() : rec.getJSONArray("ranking");
     JSONObject u = null, a = null;
     JSONObject suggested = rec.optJSONObject("recommendation");
     if (suggested == null) suggested = new JSONObject();
-    trip = rec.isNull("my_route") || rec.optString("my_route").isEmpty();
+    trip = !choicesOnly && (rec.isNull("my_route") || rec.optString("my_route").isEmpty());
     JSONObject home = rec.optJSONObject("home_stop");
     for (int i = 0; i < rank.length(); i++) {
       JSONObject x = rank.getJSONObject(i);
@@ -230,11 +310,16 @@ final class RouteData {
         }
       }
     }
+    JSONObject normal = null;
+    if ("measured".equals(rec.optString("route_source"))) {
+      for (JSONObject o : ranking) if ("기다리기".equals(o.optString("kind"))) { normal = o; break; }
+    }
+    baseline = normal;
     usual = u;
     alternative = a;
     savedNearby = "saved_nearby".equals(rec.optString("route_source"))
         || "saved_nearby".equals(routes.optString("route_source"));
-    String at = rec.optString("generated_at");
+    String at = (choicesOnly ? routes : rec).optString("generated_at");
     time = at.length() >= 16 ? at.substring(11, 16) : "";
   }
 
@@ -261,6 +346,113 @@ final class RouteData {
     return r != null && r.size() >= 2 ? r : f.pts;
   }
 
+  record MapPart(String kind, List<Pt> points, int minutes) {
+    MapPart(String kind, List<Pt> points) { this(kind, points, -1); }
+    boolean walk() { return !kind.equals("transfer"); }
+  }
+
+  record StopPlace(String role, String name, Pt point) {
+    String label() { return role + " · " + name; }
+  }
+
+  private static String ridingLeg(String summary, int index) {
+    List<String> legs = new ArrayList<>();
+    for (String step : summary.split(" → ")) {
+      if (step.contains("(") && step.endsWith(")") && step.contains("→")) legs.add(step);
+    }
+    if (index < 0) index += legs.size();
+    return index >= 0 && index < legs.size() ? legs.get(index) : "";
+  }
+
+  private static void addStop(List<StopPlace> stops, String role, String leg, boolean board, Pt point) {
+    int arrow = leg.indexOf('→');
+    if (arrow < 0) return;
+    String name = board ? leg.substring(leg.indexOf('(') + 1, arrow)
+                        : leg.substring(arrow + 1, leg.length() - 1);
+    if (!name.isEmpty()) stops.add(new StopPlace(role, name, point));
+  }
+
+  List<StopPlace> stopsFor(JSONObject option) {
+    List<StopPlace> stops = new ArrayList<>();
+    if (option == null) return stops;
+    JSONObject stop = option.optJSONObject("stop");
+    if (stop != null) {
+      double lat = stop.optDouble("lat"), lon = stop.optDouble("lng");
+      Pt at = null;
+      if (lat >= 33 && lat <= 39 && lon >= 124 && lon <= 132) at = new Pt(lon, lat);
+      else for (Feature f : features) {
+        if (f.kind.equals("stop") && !stop.optString("id").isEmpty()
+            && stop.optString("id").equals(f.value("stop_id"))) { at = f.pts.get(0); break; }
+      }
+      if (at != null) stops.add(new StopPlace("첫 승차", stop.optString("name", "승차 정류장"), at));
+    }
+    Feature line = lineFor(option);
+    if (line == null) return stops;
+    String summary = line.value("summary");
+    int split = line.p.optInt("walk_split", -1);
+    if (split >= 2 && split <= line.pts.size() - 2) {
+      addStop(stops, "환승 하차", ridingLeg(summary, 0), false, line.pts.get(split - 1));
+      addStop(stops, "환승 승차", ridingLeg(summary, 1), true, line.pts.get(split));
+    }
+    // 서울 구간이 누락된 부분 경로를 마지막 하차점으로 오인하지 않는다.
+    Pt last = line.pts.get(line.pts.size() - 1), dest = point("destination");
+    if (dest != null && RoadSnap.km(last, dest) <= 1.5)
+      addStop(stops, "마지막 하차", ridingLeg(summary, -1), false, last);
+    return stops;
+  }
+
+  Feature boardingWalk(JSONObject option) {
+    JSONObject stop = option.optJSONObject("stop");
+    if (stop == null || stop.optString("id").isEmpty()) return null;
+    for (Feature f : features) {
+      if (f.kind.equals("boarding_walk") && f.value("stop_id").equals(stop.optString("id"))) return f;
+    }
+    return null;
+  }
+
+  List<Feature> vehicles(String number) {
+    List<Feature> found = new ArrayList<>();
+    for (Feature f : features) if (f.kind.equals("bus") && number.equals(f.value("route"))) found.add(f);
+    return found;
+  }
+
+  static String vehicleLabel(Feature bus) {
+    int seats = bus.p.optInt("remain_seat", -1);
+    return bus.value("route") + "번 · " + (seats < 0 ? "잔여석 미확인" : "잔여 " + seats + "석");
+  }
+
+  /** 하차와 다음 승차 사이를 분리해 보행 좌표가 없을 때도 직선을 긋지 않는다. */
+  List<MapPart> mapParts(Feature line) {
+    List<MapPart> parts = new ArrayList<>();
+    for (JSONObject o : ranking) {
+      if (!line.value("summary").equals(o.optString("summary")) || !line.value("route").equals(o.optString("route"))) continue;
+      Feature walk = boardingWalk(o);
+      if (walk != null) parts.add(new MapPart("boarding_walk", walk.pts, walk.p.optInt("minutes", -1)));
+      break;
+    }
+    int split = line.p.optInt("walk_split", -1);
+    if (split >= 2 && split <= line.pts.size() - 2) {
+      parts.add(new MapPart("transfer", line.pts.subList(0, split)));
+      addWalk(parts, line, "transfer_walk");
+      parts.add(new MapPart("transfer", line.pts.subList(split, line.pts.size())));
+    } else {
+      addWalk(parts, line, "transfer_walk");
+      parts.add(new MapPart("transfer", shape(line)));
+    }
+    addWalk(parts, line, "arrival_walk");
+    return parts;
+  }
+
+  private void addWalk(List<MapPart> parts, Feature line, String kind) {
+    for (Feature f : features) {
+      if (f.kind.equals(kind) && f.pts.size() >= 2 && f.value("route").equals(line.value("route"))
+          && f.value("summary").equals(line.value("summary"))) {
+        parts.add(new MapPart(kind, f.pts));
+        return;
+      }
+    }
+  }
+
   /** 출발지 · 도착지 모드 지도: 상위 경로 선 (main = 1순위) */
   List<Feature> transfers() {
     List<Feature> out = new ArrayList<>();
@@ -272,7 +464,9 @@ final class RouteData {
   static final int TOP = 3;
 
   List<JSONObject> top() {
-    return ranking.subList(0, Math.min(TOP, ranking.size()));
+    List<JSONObject> options = new ArrayList<>(ranking.subList(0, Math.min(TOP, ranking.size())));
+    if (baseline != null && !options.contains(baseline)) options.add(baseline);
+    return options;
   }
 
   /**
@@ -283,11 +477,14 @@ final class RouteData {
     if (option == null) return null;
     String summary = option.optString("summary"), route = option.optString("route");
     Feature sameRoute = null;
+    int candidates = 0;
     for (Feature f : transfers()) {
+      if (!route.equals(f.value("route"))) continue;
       if (!summary.isEmpty() && summary.equals(f.value("summary"))) return f;
-      if (sameRoute == null && !route.isEmpty() && route.equals(f.value("route"))) sameRoute = f;
+      sameRoute = f;
+      candidates++;
     }
-    return sameRoute;
+    return summary.isEmpty() && candidates == 1 ? sameRoute : null;
   }
 
   /** 1 · 2 · 3순위 중 선이 있는 것들 (중복 없이, 순위 순) */

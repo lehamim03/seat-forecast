@@ -52,7 +52,8 @@ public final class RouteChoicesActivity extends Activity {
         back.setContentDescription("지도로 돌아가기");
         back.setOnClickListener(v -> finish());
         header.addView(back, new LinearLayout.LayoutParams(ui.dp(48), ui.dp(48)));
-        TextView title = ui.text("경로 여러 개", 18, RouteUi.INK, true);
+        boolean seoul = getIntent().getBooleanExtra("seoul_choices", false);
+        TextView title = ui.text(seoul ? "서울 하차 후 국민대 경로" : "경로 여러 개", 18, RouteUi.INK, true);
         title.setPadding(ui.dp(4), 0, 0, 0);
         header.addView(title);
         root.addView(header);
@@ -72,7 +73,7 @@ public final class RouteChoicesActivity extends Activity {
             loading.setText("출발지 · 도착지가 없어요. 지도 화면에서 열어 주세요.");
             return;
         }
-        RouteData.load(this, from, to, loaded -> {
+        RouteData.load(this, from, to, seoul, loaded -> {
             root.removeView(loading);
             data = loaded;
             show(root, state);
@@ -140,7 +141,10 @@ public final class RouteChoicesActivity extends Activity {
             routeButtons.addView(chip);
         }
         List<RouteData.Choice> choices = data.choices.get(route);
-        subtitle.setText(RouteUi.routeName(route) + " · " + data.time + (data.live ? " 출발 기준 실시간 · 경로 " : " 출발 기준 예시 · 경로 ") + choices.size() + "개");
+        subtitle.setText(RouteUi.routeName(route) + " · " + data.time + (data.live ? " 서버 기준 · 경로 " : " 예시 · 경로 ") + choices.size() + "개");
+        if (!choices.get(choiceIndex).sections().isEmpty()) {
+            subtitle.append(" · 서울시·TMAP·© OpenStreetMap");
+        }
         cards.removeAllViews();
         JSONObject boarding = data.best(route);
         for (int i = 0; i < choices.size(); i++) {
@@ -150,28 +154,37 @@ public final class RouteChoicesActivity extends Activity {
             boolean selected = i == choiceIndex;
             LinearLayout card = ui.column();
             card.setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12));
-            ui.card(card, selected);
+            card.setBackground(ui.background(RouteUi.SURFACE, selected ? color : RouteUi.BORDER, 16));
             LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(-1, -2);
             params.topMargin = ui.dp(8);
             cards.addView(card, params);
-            LinearLayout tags = ui.row();
-            ui.badge(tags, String.valueOf(i + 1), color);
-            for (String tag : choice.tags().split(" · ")) {
-                if (!tag.isEmpty()) ui.badge(tags, tag, color);
-            }
-            card.addView(tags);
+            LinearLayout heading = ui.row();
             String arrival = data.eta(boarding, choice);
-            String timing = !arrival.isEmpty() ? arrival + " 도착"
-                    : data.trip ? "약 " + choice.minutes() + "분" : "서울 구간 " + choice.minutes() + "분";
-            TextView summary = ui.text(timing + " · 환승 " + choice.transfers()
-                    + "회 · 걷기 " + choice.walk() + "분", 15, RouteUi.INK, true);
-            summary.setPadding(0, ui.dp(8), 0, ui.dp(6));
+            String timing = !arrival.isEmpty() ? arrival + " 도착" : choice.minutes() + "분";
+            heading.addView(ui.text(timing, 21, RouteUi.INK, true), new LinearLayout.LayoutParams(0, -2, 1));
+            if (!choice.tags().isEmpty()) heading.addView(ui.text(choice.tags(), 13,
+                    selected ? color : RouteUi.MUTED, selected));
+            card.addView(heading);
+            TextView summary = ui.text("환승 " + choice.transfers() + "회  ·  도보 " + choice.walk() + "분",
+                    14, RouteUi.BODY, false);
             card.addView(summary);
-            card.addView(ui.text(data.label(choice), 13, RouteUi.BODY, false));
+            String itinerary = data.label(choice);
+            if (!selected && !choice.sections().isEmpty()) {
+                java.util.ArrayList<String> lines = new java.util.ArrayList<>();
+                for (RouteData.Section leg : choice.sections()) {
+                    if (!leg.mode().equals("walk") && !leg.line().isEmpty())
+                        lines.add(leg.mode().equals("bus") ? RouteUi.routeName(leg.line()) : leg.line());
+                }
+                if (!lines.isEmpty()) itinerary = choice.from() + " 하차  ·  " + android.text.TextUtils.join(" → ", lines);
+            }
+            TextView path = ui.text(itinerary, 13, RouteUi.MUTED, false);
+            path.setPadding(0, ui.dp(8), 0, 0);
+            path.setLineSpacing(ui.dp(2), 1f);
+            card.addView(path);
             card.setSelected(selected);
             card.setFocusable(true);
             card.setContentDescription("경로 " + (i + 1) + (selected ? " 선택됨. " : ". ")
-                    + choice.tags() + ". " + summary.getText() + ". " + data.label(choice));
+                    + timing + ". " + choice.tags() + ". " + summary.getText() + ". " + data.label(choice));
             card.setOnClickListener(v -> {
                 choiceIndex = index;
                 render();
